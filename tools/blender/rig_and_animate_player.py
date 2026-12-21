@@ -16,11 +16,14 @@ DEFAULT_MOCAP_DIR = os.path.join(REPO_ROOT, "assets", "mocap_clips")
 
 PREVIEW_DIR = None
 MOCAP_DIR = DEFAULT_MOCAP_DIR
+RENDER_ACTION = None
 for i, arg in enumerate(sys.argv):
     if arg == "--preview-dir" and i + 1 < len(sys.argv):
         PREVIEW_DIR = sys.argv[i + 1]
     elif arg == "--mocap-dir" and i + 1 < len(sys.argv):
         MOCAP_DIR = sys.argv[i + 1]
+    elif arg == "--render-action" and i + 1 < len(sys.argv):
+        RENDER_ACTION = sys.argv[i + 1]
 
 RACKET_TARGET_LENGTH = 0.255
 FPS = 30
@@ -549,10 +552,10 @@ def apply_athletic_pose(arm_obj, cfg):
 # ---------------------------------------------------------------------------
 
 def mp_to_blender(lm, yaw_mat, mirror_x=False):
-    # MediaPipe pose_world_landmarks: +X right of image, +Y down, +Z away from camera, origin at hip midpoint.
-    # Base mapping (facing camera): Blender X = +mp.x (mirror flips X), Y = -mp.z, Z = -mp.y.
+    # MediaPipe pose_world_landmarks: +X right of image (player left when facing camera), +Y down, +Z away from camera.
+    # Proper det=+1 mapping to Blender (player faces -Y, left=+X, up=+Z): X=+mp.x, Y=+mp.z, Z=-mp.y.
     x = -lm[0] if mirror_x else lm[0]
-    y = -lm[2]
+    y = lm[2]
     z = -lm[1]
     return yaw_mat @ vec((x, y, z))
 
@@ -571,8 +574,8 @@ def retarget_mocap_clip(arm_obj, json_path):
     yaw_mat = mathutils.Matrix.Rotation(d2r(cam_yaw), 3, "Z")
     leg_vis_mean = float(data.get("leg_visibility_mean", 0.0))
     use_mocap_legs = leg_vis_mean >= 0.45
+    is_loop = bool(data.get("loop", False))
 
-    # Compute scale factor from MediaPipe shoulder-to-hip torso length to our rig's exact torso height (~0.51 m).
     rig_torso_h = (arm_obj.data.bones["Chest"].tail_local.z - arm_obj.data.bones["Hips"].head_local.z)
     torso_samples = []
     for fr in frames:
@@ -587,17 +590,27 @@ def retarget_mocap_clip(arm_obj, json_path):
     scale = (rig_torso_h / (sum(torso_samples) / len(torso_samples))) if torso_samples else 1.0
     scale = max(0.75, min(1.35, scale))
 
-    # Nominal blade tilt for this clip's default spin metadata
     shot_mode = data.get("default_shot_mode", "DRIVE")
     top_in = float(data.get("default_topspin", 0.0))
     side_in = float(data.get("default_sidespin", 0.0))
-    base_tilt_y = 32.0 * top_in if shot_mode == "DRIVE" else (-42.0 if shot_mode in ("CHOP", "PUSH") else 6.0)
+    base_tilt_y = 40.0 * top_in if shot_mode == "DRIVE" else (-44.0 if shot_mode in ("CHOP", "PUSH") else 6.0)
     base_tilt_x = -26.0 * side_in
-    clip_tilt = (base_tilt_x, base_tilt_y, 10.0 * side_in)
+    peak_tilt = (base_tilt_x, base_tilt_y, 10.0 * side_in)
 
     rest_hips_z = arm_obj.data.bones["Hips"].head_local.z
+    rig_arm_len_r = (
+        arm_obj.data.bones["UpperArm.R"].length
+        + arm_obj.data.bones["UpperArmTwist.R"].length
+        + arm_obj.data.bones["Forearm.R"].length
+        + arm_obj.data.bones["ForearmTwist.R"].length
+    )
+    rig_arm_len_l = (
+        arm_obj.data.bones["UpperArm.L"].length
+        + arm_obj.data.bones["UpperArmTwist.L"].length
+        + arm_obj.data.bones["Forearm.L"].length
+        + arm_obj.data.bones["ForearmTwist.L"].length
+    )
 
-    # Delete existing fallback action with same name if present so mocap clip cleanly replaces it!
     existing = bpy.data.actions.get(action_name)
     if existing is not None:
         bpy.data.actions.remove(existing, do_unlink=True)
@@ -609,23 +622,7 @@ def retarget_mocap_clip(arm_obj, json_path):
     action.use_fake_user = True
     arm_obj.animation_data.action = action
 
-    # Compute baseline root hip-to-ankle height on first visible frame to anchor ground contact at Z = 0.
-    ankle_drop_z = rest_hips_z - 0.115
-    if use_mocap_legs:
-        drops = []
-        for fr in frames:
-            lms = fr["landmarks_mp"]
-            l_hp = mp_to_blender(lms["left_hip"], yaw_mat, mirror_x) * scale
-            r_hp = mp_to_blender(lms["right_hip"], yaw_mat, mirror_x) * scale
-            l_an = mp_to_blender(lms["left_ankle"], yaw_mat, mirror_x) * scale
-            r_an = mp_to_blender(lms["right_ankle"], yaw_mat, mirror_x) * scale
-            hip_z = 0.5 * (l_hp.z + r_hp.z)
-            min_an_z = min(l_an.z, r_an.z)
-            if hip_z - min_an_z > 0.35:
-                drops.append(hip_z - min_an_z)
-        if drops:
-            ankle_drop_z = sorted(drops)[len(drops) // 2]
-
+    n_frames = len(frames)
     for idx, fr in enumerate(frames):
         bpy.context.scene.frame_set(idx)
         reset_pose(arm_obj)
@@ -640,6 +637,8 @@ def retarget_mocap_clip(arm_obj, json_path):
         l_wr, r_wr = pt("left_wrist"), pt("right_wrist")
         l_kn, r_kn = pt("left_knee"), pt("right_knee")
         l_an, r_an = pt("left_ankle"), pt("right_ankle")
+        l_hl, r_hl = pt("left_heel"), pt("right_heel")
+        l_fi, r_fi = pt("left_foot_index"), pt("right_foot_index")
         nose = pt("nose")
 
         if mirror_x:
@@ -649,23 +648,35 @@ def retarget_mocap_clip(arm_obj, json_path):
             l_wr, r_wr = r_wr, l_wr
             l_kn, r_kn = r_kn, l_kn
             l_an, r_an = r_an, l_an
+            l_hl, r_hl = r_hl, l_hl
+            l_fi, r_fi = r_fi, l_fi
 
         hip_mid = 0.5 * (l_hip + r_hip)
         sh_mid = 0.5 * (l_sh + r_sh)
 
-        # Ground-anchored hips world position
+        # Anchor midpoint of both ankles on the court floor so feet stay planted while hips transfer weight horizontally.
+        # Compute vertical hip height using our rig's leg ratio so athletic knee bend matches the source video.
         if use_mocap_legs:
+            ankle_mid = 0.5 * (l_an + r_an)
+            hips_world_x = max(-0.18, min(0.18, -(ankle_mid.x - hip_mid.x) * 0.85))
+            hips_world_y = max(-0.18, min(0.18, -(ankle_mid.y - hip_mid.y) * 0.85))
+            mp_leg_r = (r_kn - r_hip).length + (r_an - r_kn).length
+            mp_leg_l = (l_kn - l_hip).length + (l_an - l_kn).length
+            rig_leg_len = arm_obj.data.bones["Thigh.R"].length + arm_obj.data.bones["Shin.R"].length
+            leg_scale = max(0.75, min(1.05, rig_leg_len / max(0.5 * (mp_leg_r + mp_leg_l), 0.3)))
             lowest_ankle_z = min(l_an.z, r_an.z)
-            hips_world_z = max(0.55, min(rest_hips_z + 0.05, 0.115 + (hip_mid.z - lowest_ankle_z)))
+            hip_drop = (hip_mid.z - lowest_ankle_z) * leg_scale
+            hips_world_z = max(0.56, min(rest_hips_z - 0.10, 0.115 + hip_drop - 0.065))
         else:
+            hips_world_x = 0.0
+            hips_world_y = 0.0
             hips_world_z = rest_hips_z - 0.11
 
-        world_shift = vec((0.0, 0.0, hips_world_z)) - hip_mid
+        world_shift = vec((hips_world_x, hips_world_y, hips_world_z)) - hip_mid
         hips_pb = arm_obj.pose.bones["Hips"]
-        hips_delta_world = vec((0.0, 0.0, hips_world_z - rest_hips_z))
+        hips_delta_world = vec((hips_world_x, hips_world_y, hips_world_z - rest_hips_z))
         hips_pb.location = hips_pb.bone.matrix_local.to_3x3().inverted() @ hips_delta_world
 
-        # Hips orientation from hip_right -> hip_left and torso up
         torso_up = (sh_mid - hip_mid)
         torso_up = torso_up.normalized() if torso_up.length > 1e-4 else vec((0, 0, 1))
         hip_left_vec = (l_hip - r_hip)
@@ -674,7 +685,7 @@ def retarget_mocap_clip(arm_obj, json_path):
             hip_fwd = vec((0, -1, 0))
         else:
             hip_fwd.normalize()
-            if hip_fwd.y > 0.25:
+            if hip_fwd.y > 0.35:
                 hip_fwd = -hip_fwd
 
         sh_left_vec = (l_sh - r_sh)
@@ -683,7 +694,7 @@ def retarget_mocap_clip(arm_obj, json_path):
             sh_fwd = hip_fwd
         else:
             sh_fwd.normalize()
-            if sh_fwd.y > 0.25:
+            if sh_fwd.y > 0.35:
                 sh_fwd = -sh_fwd
 
         aim_bone_world(arm_obj, "Hips", torso_up, hip_fwd)
@@ -692,56 +703,95 @@ def retarget_mocap_clip(arm_obj, json_path):
 
         head_up = (nose - sh_mid)
         head_up = head_up.normalized() if head_up.length > 1e-4 else vec((0, 0, 1))
-        head_fwd = vec((0.0, -1.0, -0.10)).lerp(sh_fwd, 0.35).normalized()
-        aim_bone_world(arm_obj, "Neck", torso_up.lerp(head_up, 0.5).normalized(), head_fwd)
-        aim_bone_world(arm_obj, "Head", vec((0, 0, 1)).lerp(head_up, 0.35).normalized(), head_fwd)
+        head_fwd = vec((0.0, -1.0, -0.08)).lerp(sh_fwd, 0.25).normalized()
+        aim_bone_world(arm_obj, "Neck", torso_up.lerp(head_up, 0.45).normalized(), head_fwd)
+        aim_bone_world(arm_obj, "Head", vec((0, 0, 1)).lerp(head_up, 0.25).normalized(), head_fwd)
 
-        # Legs: either full MediaPipe IK (clamped >= floor) or grounded athletic stance if table hides legs
         if use_mocap_legs:
-            fr_pos = r_an + world_shift
-            fl_pos = l_an + world_shift
-            fr_pos.z = max(0.115, fr_pos.z)
-            fl_pos.z = max(0.115, fl_pos.z)
-            kr_pole = r_kn + world_shift + vec((0.0, -0.25, 0.0))
-            kl_pole = l_kn + world_shift + vec((0.0, -0.25, 0.0))
+            stance_scale_x = 0.88
+            fr_rel = r_an - hip_mid
+            fl_rel = l_an - hip_mid
+            fr_pos = vec((hips_world_x + fr_rel.x * stance_scale_x, hips_world_y + fr_rel.y * 0.90, max(0.115, hips_world_z + fr_rel.z * leg_scale)))
+            fl_pos = vec((hips_world_x + fl_rel.x * stance_scale_x, hips_world_y + fl_rel.y * 0.90, max(0.115, hips_world_z + fl_rel.z * leg_scale)))
+            kr_pole = vec((hips_world_x + (r_kn.x - hip_mid.x) * stance_scale_x, hips_world_y + (r_kn.y - hip_mid.y) - 0.30, hips_world_z + (r_kn.z - hip_mid.z) * leg_scale))
+            kl_pole = vec((hips_world_x + (l_kn.x - hip_mid.x) * stance_scale_x, hips_world_y + (l_kn.y - hip_mid.y) - 0.30, hips_world_z + (l_kn.z - hip_mid.z) * leg_scale))
             solve_leg_ik(arm_obj, "R", fr_pos, kr_pole)
             solve_leg_ik(arm_obj, "L", fl_pos, kl_pole)
         else:
             solve_leg_ik(arm_obj, "R", vec((-0.25, 0.12, 0.115)), vec((-0.36, -0.55, 0.48)))
             solve_leg_ik(arm_obj, "L", vec((0.25, -0.06, 0.115)), vec((0.36, -0.62, 0.48)))
 
-        aim_bone_world(arm_obj, "Foot.R", vec((-0.25, -0.95, -0.40)).normalized(), vec((0, 0, 1)))
-        aim_bone_world(arm_obj, "Toe.R", vec((-0.25, -0.97, 0.0)).normalized(), vec((0, 0, 1)))
-        aim_bone_world(arm_obj, "Foot.L", vec((0.22, -0.95, -0.40)).normalized(), vec((0, 0, 1)))
-        aim_bone_world(arm_obj, "Toe.L", vec((0.22, -0.97, 0.0)).normalized(), vec((0, 0, 1)))
+        # Compute realistic foot yaw anchored to hip rotation + mocap toe vector, clamped to natural stance angles.
+        hip_yaw_deg = math.degrees(math.atan2(-hip_fwd.x, -hip_fwd.y))
+        def clamped_foot_dir(heel, toe, min_yaw_deg, max_yaw_deg, bias_yaw_deg):
+            d = vec((toe.x - heel.x, toe.y - heel.y, 0.0))
+            if d.length >= 0.03:
+                raw_yaw = math.degrees(math.atan2(-d.x, -d.y))
+                yaw = 0.35 * raw_yaw + 0.65 * bias_yaw_deg
+            else:
+                yaw = bias_yaw_deg
+            yaw = max(min_yaw_deg, min(max_yaw_deg, yaw))
+            rad = d2r(yaw)
+            return vec((-math.sin(rad), -math.cos(rad), 0.0)).normalized()
 
-        # Arms driven directly by MediaPipe wrist & elbow trajectories with ForearmTwist!
-        r_wr_w = r_wr + world_shift
-        r_el_w = r_el + world_shift
-        l_wr_w = l_wr + world_shift
-        l_el_w = l_el + world_shift
+        foot_r_fwd = clamped_foot_dir(r_hl, r_fi, 16.0, 44.0, 28.0 + max(-10.0, min(14.0, hip_yaw_deg * 0.45)))
+        foot_l_fwd = clamped_foot_dir(l_hl, l_fi, -32.0, -10.0, -20.0 + max(-8.0, min(8.0, hip_yaw_deg * 0.25)))
+        aim_bone_world(arm_obj, "Foot.R", (foot_r_fwd + vec((0, 0, -0.42))).normalized(), vec((0, 0, 1)))
+        aim_bone_world(arm_obj, "Toe.R", foot_r_fwd, vec((0, 0, 1)))
+        aim_bone_world(arm_obj, "Foot.L", (foot_l_fwd + vec((0, 0, -0.42))).normalized(), vec((0, 0, 1)))
+        aim_bone_world(arm_obj, "Toe.L", foot_l_fwd, vec((0, 0, 1)))
 
-        forearm_dir_r = (r_wr_w - r_el_w)
+        # Clavicle follow + shoulder-proportional arm IK so elbow bends match mocap angles on our mesh proportions.
+        clav_r = arm_obj.pose.bones["Clavicle.R"]
+        r_wr_rel_dir = (r_wr - r_sh).normalized() if (r_wr - r_sh).length > 1e-4 else vec((0, -1, 0))
+        aim_bone_world(arm_obj, "Clavicle.R", (clav_r.tail - clav_r.head).normalized().lerp(r_wr_rel_dir, 0.18).normalized(), sh_fwd)
+
+        bpy.context.view_layer.update()
+        rig_sh_r = arm_obj.pose.bones["UpperArm.R"].head.copy()
+        mp_arm_r = (r_el - r_sh).length + (r_wr - r_el).length
+        scale_r = max(0.80, min(1.25, rig_arm_len_r / mp_arm_r)) if mp_arm_r > 0.15 else 1.0
+        r_el_target = rig_sh_r + (r_el - r_sh) * scale_r
+        r_wr_target = rig_sh_r + (r_wr - r_sh) * scale_r
+
+        forearm_dir_r = (r_wr_target - r_el_target)
         forearm_dir_r = forearm_dir_r.normalized() if forearm_dir_r.length > 1e-4 else vec((-0.4, -0.9, 0.1)).normalized()
-        # Keep right-hand shakehand chirality upright (thumb +X = blade_tip x red_face pointing +Z world):
-        # red_face_norm = world_up x forearm_dir_r always points inward/palm-side!
         red_face_norm = vec((0.0, 0.0, 1.0)).cross(forearm_dir_r)
-        if red_face_norm.length < 1e-4:
-            red_face_norm = vec((1.0, 0.0, 0.0))
+        salute_fallback = vec((-0.25, 0.96, 0.0)).normalized()
+        if red_face_norm.length < 0.05:
+            red_face_norm = salute_fallback
+        elif red_face_norm.length < 0.32:
+            t_stab = (0.32 - red_face_norm.length) / 0.27
+            red_face_norm = red_face_norm.normalized().lerp(salute_fallback, t_stab).normalized()
         else:
             red_face_norm.normalize()
 
-        clav_r = arm_obj.pose.bones["Clavicle.R"]
-        aim_bone_world(arm_obj, "Clavicle.R", (clav_r.tail - clav_r.head).normalized().lerp((r_wr_w - clav_r.head).normalized(), 0.18).normalized(), sh_fwd)
-        solve_arm_ik_with_twist(arm_obj, "R", r_wr_w, r_el_w, wrist_palm_normal=red_face_norm)
-        orient_shakehand_hand_r(arm_obj, forearm_dir_r, red_face_norm, clip_tilt)
+        u = (idx / float(max(n_frames - 1, 1)))
+        tilt_env = 1.0 if is_loop else (math.sin(math.pi * u) ** 0.70)
+        frame_tilt = (peak_tilt[0] * tilt_env, peak_tilt[1] * tilt_env, peak_tilt[2] * tilt_env)
+
+        solve_arm_ik_with_twist(arm_obj, "R", r_wr_target, r_el_target, wrist_palm_normal=red_face_norm)
+        orient_shakehand_hand_r(arm_obj, forearm_dir_r, red_face_norm, frame_tilt)
 
         clav_l = arm_obj.pose.bones["Clavicle.L"]
-        aim_bone_world(arm_obj, "Clavicle.L", (clav_l.tail - clav_l.head).normalized().lerp((l_wr_w - clav_l.head).normalized(), 0.14).normalized(), sh_fwd)
-        solve_arm_ik_with_twist(arm_obj, "L", l_wr_w, l_el_w)
+        l_wr_rel_dir = (l_wr - l_sh).normalized() if (l_wr - l_sh).length > 1e-4 else vec((0, -1, 0))
+        aim_bone_world(arm_obj, "Clavicle.L", (clav_l.tail - clav_l.head).normalized().lerp(l_wr_rel_dir, 0.14).normalized(), sh_fwd)
+
+        bpy.context.view_layer.update()
+        rig_sh_l = arm_obj.pose.bones["UpperArm.L"].head.copy()
+        mp_arm_l = (l_el - l_sh).length + (l_wr - l_el).length
+        scale_l = max(0.80, min(1.15, rig_arm_len_l / mp_arm_l)) if mp_arm_l > 0.15 else 1.0
+        l_wr_target = rig_sh_l + (l_wr - l_sh) * scale_l
+        l_wr_target.x = min(rig_sh_l.x + 0.14, l_wr_target.x)
+        l_wr_target.y = min(rig_sh_l.y - 0.16, l_wr_target.y)
+        l_el_mp = rig_sh_l + (l_el - l_sh) * scale_l
+        l_el_natural = 0.5 * (rig_sh_l + l_wr_target) + vec((0.12, 0.24, -0.34))
+        l_el_target = l_el_mp.lerp(l_el_natural, 0.58)
+
+        solve_arm_ik_with_twist(arm_obj, "L", l_wr_target, l_el_target)
         fa_l = arm_obj.pose.bones["ForearmTwist.L"]
         aim_bone_world(arm_obj, "Hand.L", (fa_l.tail - fa_l.head).normalized(), vec((-0.6, -0.4, 0.6)).normalized())
-        arm_obj.pose.bones["Fingers.L"].rotation_quaternion = mathutils.Euler((d2r(22.0), 0.0, 0.0), "XYZ").to_quaternion()
+        arm_obj.pose.bones["Fingers.L"].rotation_quaternion = mathutils.Euler((d2r(38.0), 0.0, 0.0), "XYZ").to_quaternion()
+        arm_obj.pose.bones["Thumb.L"].rotation_quaternion = mathutils.Euler((d2r(18.0), 0.0, 0.0), "XYZ").to_quaternion()
 
         for pb in arm_obj.pose.bones:
             pb.keyframe_insert(data_path="rotation_quaternion", frame=idx)
@@ -752,9 +802,9 @@ def retarget_mocap_clip(arm_obj, json_path):
     track.name = action_name
     strip = track.strips.new(name=action_name, start=0, action=action)
     strip.action_frame_start = 0
-    strip.action_frame_end = max(1, len(frames) - 1)
+    strip.action_frame_end = max(1, n_frames - 1)
     track.mute = True
-    print(f"RETARGETED MOCAP ACTION: {action_name} ({len(frames)} frames, legs={'mocap' if use_mocap_legs else 'grounded_ik'})")
+    print(f"RETARGETED MOCAP ACTION: {action_name} ({n_frames} frames, legs={'mocap' if use_mocap_legs else 'grounded_ik'})")
     return action_name
 
 
@@ -1091,6 +1141,30 @@ def render_shakehand_previews(arm_obj):
     scene.render.filepath = out_png
     bpy.ops.render.render(write_still=True)
     print(f"PREVIEW SAVED: {out_png}")
+
+    if RENDER_ACTION and RENDER_ACTION in bpy.data.actions:
+        act = bpy.data.actions[RENDER_ACTION]
+        arm_obj.animation_data.action = act
+        f_end = int(round(act.frame_range[1]))
+        sample_frames = [int(round(f_end * k / 7.0)) for k in range(8)]
+        scene.render.resolution_x = 512
+        scene.render.resolution_y = 512
+        cam_data.lens = 45.0
+        views = [
+            ("front", vec((0.0, -3.1, 1.15)), vec((0.0, 0.0, 0.92))),
+            ("back", vec((0.0, 3.1, 1.15)), vec((0.0, 0.0, 0.92))),
+            ("top", vec((0.0, -0.02, 3.8)), vec((0.0, 0.0, 0.90))),
+        ]
+        for vname, cloc, target in views:
+            cam.location = cloc
+            cam.rotation_euler = (target - cloc).to_track_quat("-Z", "Y").to_euler()
+            for idx_k, fr in enumerate(sample_frames):
+                scene.frame_set(fr)
+                bpy.context.view_layer.update()
+                out_png = os.path.join(PREVIEW_DIR, f"{RENDER_ACTION}_{vname}_{idx_k:02d}_f{fr:02d}.png")
+                scene.render.filepath = out_png
+                bpy.ops.render.render(write_still=True)
+        print(f"ACTION 3-VIEW RENDERS SAVED: {RENDER_ACTION} ({len(sample_frames)} frames x 3 views)")
 
 
 def main():

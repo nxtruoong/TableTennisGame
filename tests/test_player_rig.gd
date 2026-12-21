@@ -162,6 +162,14 @@ func _test_rigged_glb_skeleton_racket_and_23_actions() -> bool:
 			if anim != null:
 				_assert_true(anim.length > 0.1 and anim.get_track_count() >= 40,
 					"Animation %s must have length > 0.1 and >= 40 tracks (got len=%.2f, tracks=%d)" % [String(expected), anim.length, anim.get_track_count()])
+		var fh_anim: Animation = anim_player.get_animation(&"fh_drive_topspin")
+		_assert_true(fh_anim != null and fh_anim.length >= 1.0,
+			"Mocap fh_drive_topspin must span a full >= 1.0 s cycle, got %.2f" % (fh_anim.length if fh_anim != null else -1.0))
+		if fh_anim != null:
+			var max_keys: int = 0
+			for ti: int in range(fh_anim.get_track_count()):
+				max_keys = maxi(max_keys, fh_anim.track_get_key_count(ti))
+			_assert_true(max_keys >= 30, "Mocap fh_drive_topspin must contain dense per-frame keys (>= 30), got %d" % max_keys)
 
 	rig_root.free()
 	return true
