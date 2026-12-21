@@ -16,6 +16,8 @@ func run_all() -> void:
 	_run_case("rally_replay_buffer_records_interpolates_and_caps_ring", _test_rally_replay_buffer)
 	_run_case("ai_archetypes_chopper_smasher_and_open_corner_targeting", _test_ai_archetypes_and_targeting)
 	_run_case("rally_stats_tracks_speed_spin_and_sweet_spot", _test_rally_stats)
+	_run_case("stroke_gesture_solver_swipes_chops_and_sidespin", _test_stroke_gesture_solver)
+	_run_case("drill_manager_falkenberg_lob_and_medal_ratings", _test_drill_manager)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -359,4 +361,49 @@ func _test_rally_stats() -> bool:
 	_assert_true(absf(st.max_spin_rps() - 50.0) < 0.2, "314.159 rad/s must report 50 rev/s")
 	_assert_true(st.ai_stumbles_forced == 1 and st.edge_balls == 1 and st.longest_rally_hits == 7,
 		"RallyStats must track AI stumbles forced, edge balls, and longest rally")
+	return true
+
+
+func _test_stroke_gesture_solver() -> bool:
+	var vp: Vector2 = Vector2(1280.0, 720.0)
+	var up_fast: Dictionary = StrokeGestureSolver.solve_gesture(
+		TableSpec.ShotMode.DRIVE, 0.70, 0.0, Vector2(640.0, 500.0), Vector2(760.0, 320.0), vp, 0.20, 1.2
+	)
+	_assert_true(up_fast["mode"] == TableSpec.ShotMode.DRIVE and float(up_fast["topspin_input"]) > 0.85,
+		"Upward swipe must keep DRIVE and boost topspin")
+	_assert_true(float(up_fast["sidespin_input"]) > 0.45,
+		"Rightward swipe must inject right sidespin (got %.2f)" % float(up_fast["sidespin_input"]))
+	_assert_true(float(up_fast["stroke_speed"]) > 0.85,
+		"Fast swipe must boost stroke speed (got %.2f)" % float(up_fast["stroke_speed"]))
+
+	var down_chop: Dictionary = StrokeGestureSolver.solve_gesture(
+		TableSpec.ShotMode.DRIVE, 0.85, 0.0, Vector2(640.0, 360.0), Vector2(640.0, 480.0), vp, 0.12, 0.4
+	)
+	_assert_true(down_chop["mode"] == TableSpec.ShotMode.CHOP and float(down_chop["topspin_input"]) < -0.75,
+		"Downward swipe during LMB must convert DRIVE into heavy CHOP")
+	return true
+
+
+func _test_drill_manager() -> bool:
+	var dm: DrillManager = DrillManager.new()
+	dm.set_drill(DrillManager.DrillType.FALKENBERG)
+	var f1: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
+	var f2: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
+	var f3: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
+	_assert_true(f1.target_xz.x < -0.40 and f2.target_xz.x < -0.40 and f3.target_xz.x > 0.50,
+		"Falkenberg drill must cycle BH -> BH step-around -> wide FH")
+
+	for _i: int in range(10):
+		dm.record_return(TableSpec.ShotQuality.SWEET_SPOT)
+	_assert_true(dm.streak == 10 and dm.rating_label() == "GOLD",
+		"10 straight Sweet Spot returns must earn GOLD rating (got %s)" % dm.rating_label())
+	dm.record_miss()
+	_assert_true(dm.streak == 0 and dm.best_streak == 10,
+		"Miss must reset current streak while preserving best_streak")
+
+	dm.set_drill(DrillManager.DrillType.LOB_KILL_SMASH)
+	var d1: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
+	var d2: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
+	_assert_true(d1.topspin_input < -0.70 and d2.contact_position.y > 1.15,
+		"Lob-Kill-Smash drill must alternate heavy chop and high lob")
 	return true
