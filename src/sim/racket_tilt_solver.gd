@@ -112,6 +112,56 @@ static func solve_tilt_quaternion(
 	return degrees_to_quaternion(solve_tilt_degrees(mode, topspin_input, sidespin_input, is_backhand, is_smash))
 
 
+static func nominal_tilt_degrees(action_name: StringName) -> Vector3:
+	match action_name:
+		&"fh_drive_topspin":
+			return Vector3(0.0, 38.0, 0.0)
+		&"bh_drive_topspin":
+			return Vector3(0.0, -38.0, 0.0)
+		&"fh_sidespin_right":
+			return Vector3(-30.0, 20.0, 0.0)
+		&"fh_sidespin_left":
+			return Vector3(24.0, 14.0, -14.0)
+		&"fh_flat_hit":
+			return Vector3(0.0, 6.0, 0.0)
+		&"fh_smash":
+			return Vector3(0.0, 22.0, 0.0)
+		&"fh_chop_backspin":
+			return Vector3(0.0, -48.0, 0.0)
+		&"bh_chop_backspin":
+			return Vector3(0.0, 46.0, 0.0)
+		&"push_short":
+			return Vector3(0.0, -38.0, 0.0)
+		&"push_long":
+			return Vector3(0.0, -44.0, 0.0)
+		&"serve_toss_stroke":
+			return Vector3(26.0, -34.0, 0.0)
+		&"off_balance_stumble":
+			return Vector3(0.0, -34.0, 0.0)
+		&"aim_lock":
+			return Vector3(0.0, 12.0, 0.0)
+		&"focus_ready":
+			return Vector3(0.0, 14.0, 0.0)
+	return Vector3.ZERO
+
+
+static func solve_additive_delta_degrees(
+	action_name: StringName,
+	mode: TableSpec.ShotMode,
+	topspin_input: float,
+	sidespin_input: float,
+	is_backhand: bool = false,
+	is_smash: bool = false
+) -> Vector3:
+	var target_deg: Vector3 = solve_tilt_degrees(mode, topspin_input, sidespin_input, is_backhand, is_smash)
+	var delta_deg: Vector3 = target_deg - nominal_tilt_degrees(action_name)
+	return Vector3(
+		clampf(delta_deg.x, -MAX_SIDESPIN_YAW_DEG, MAX_SIDESPIN_YAW_DEG),
+		clampf(delta_deg.y, -MAX_BACKSPIN_OPEN_DEG, MAX_TOPSPIN_CLOSE_DEG),
+		clampf(delta_deg.z, -MAX_TIP_ROLL_DEG, MAX_TIP_ROLL_DEG)
+	)
+
+
 static func action_for_shot(
 	mode: TableSpec.ShotMode,
 	topspin_input: float,

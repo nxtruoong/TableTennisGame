@@ -89,7 +89,6 @@ func play_action(action_name: StringName, blend_time: float = 0.12, loop_overrid
 func play_shot(req: ShotRequest, res: ShotResult, is_backhand: bool = false) -> StringName:
 	_ensure_initialized()
 	var is_smash: bool = res != null and res.is_smash
-	set_spin_tilt(req.mode, req.topspin_input, req.sidespin_input, is_backhand, is_smash, false)
 	var action_name: StringName = RacketTiltSolver.action_for_shot(
 		req.mode,
 		req.topspin_input,
@@ -100,6 +99,18 @@ func play_shot(req: ShotRequest, res: ShotResult, is_backhand: bool = false) -> 
 	)
 	if res != null and res.quality == TableSpec.ShotQuality.OFF_BALANCE_POPUP:
 		action_name = &"off_balance_stumble"
+	var delta_deg: Vector3 = RacketTiltSolver.solve_additive_delta_degrees(
+		action_name,
+		req.mode,
+		req.topspin_input,
+		req.sidespin_input,
+		is_backhand,
+		is_smash
+	)
+	if _tilt_modifier != null:
+		_tilt_modifier.blend_mode = RacketTiltModifier.BlendMode.ADDITIVE
+		_tilt_modifier.override_weight = 1.0
+		_tilt_modifier.target_tilt_degrees = delta_deg
 	play_action(action_name, 0.10, false)
 	return action_name
 
@@ -110,17 +121,30 @@ func set_spin_tilt(
 	sidespin_input: float,
 	is_backhand: bool = false,
 	is_smash: bool = false,
-	immediate: bool = false
+	immediate: bool = false,
+	blend_mode: RacketTiltModifier.BlendMode = RacketTiltModifier.BlendMode.OVERRIDE
 ) -> Vector3:
 	_ensure_initialized()
-	var tilt_deg: Vector3 = RacketTiltSolver.solve_tilt_degrees(mode, topspin_input, sidespin_input, is_backhand, is_smash)
+	var tilt_deg: Vector3 = (
+		RacketTiltSolver.solve_additive_delta_degrees(_current_action, mode, topspin_input, sidespin_input, is_backhand, is_smash)
+		if blend_mode == RacketTiltModifier.BlendMode.ADDITIVE
+		else RacketTiltSolver.solve_tilt_degrees(mode, topspin_input, sidespin_input, is_backhand, is_smash)
+	)
 	if _tilt_modifier != null:
 		if immediate:
-			_tilt_modifier.apply_tilt_immediate(tilt_deg, 1.0)
+			_tilt_modifier.apply_tilt_immediate(tilt_deg, 1.0, blend_mode)
 		else:
+			_tilt_modifier.blend_mode = blend_mode
 			_tilt_modifier.override_weight = 1.0
 			_tilt_modifier.target_tilt_degrees = tilt_deg
 	return tilt_deg
+
+
+func get_tilt_blend_mode() -> RacketTiltModifier.BlendMode:
+	_ensure_initialized()
+	if _tilt_modifier == null:
+		return RacketTiltModifier.BlendMode.ADDITIVE
+	return _tilt_modifier.blend_mode
 
 
 func set_speed_scale(playback_scale: float) -> void:
@@ -178,4 +202,6 @@ func _on_animation_finished(anim_name: StringName) -> void:
 		return
 	if not RacketTiltSolver.is_looping_action(anim_name):
 		_current_action = &"idle_ready"
+		if _tilt_modifier != null and _tilt_modifier.blend_mode == RacketTiltModifier.BlendMode.ADDITIVE:
+			_tilt_modifier.target_tilt_degrees = Vector3.ZERO
 		_animation_player.play(&"idle_ready", _RETURN_TO_IDLE_BLEND)

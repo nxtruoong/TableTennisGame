@@ -12,8 +12,10 @@ var _case_assertions: int = 0
 func run_all() -> void:
 	_run_case("racket_tilt_solver_spin_signs", _test_racket_tilt_solver_spin_signs)
 	_run_case("racket_tilt_solver_action_mapping", _test_racket_tilt_solver_action_mapping)
+	_run_case("racket_tilt_solver_additive_delta", _test_racket_tilt_solver_additive_delta)
 	_run_case("rigged_glb_skeleton_racket_and_23_actions", _test_rigged_glb_skeleton_racket_and_23_actions)
 	_run_case("player_rig_controller_applies_spin_tilt", _test_player_rig_controller_applies_spin_tilt)
+	_run_case("racket_tilt_modifier_additive_preserves_base_pose", _test_racket_tilt_modifier_additive_preserves_base_pose)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -102,6 +104,20 @@ func _test_racket_tilt_solver_action_mapping() -> bool:
 	return true
 
 
+func _test_racket_tilt_solver_additive_delta() -> bool:
+	var fh_delta: Vector3 = RacketTiltSolver.solve_additive_delta_degrees(&"fh_drive_topspin", TableSpec.ShotMode.DRIVE, 0.95, 0.0, false, false)
+	_assert_true(fh_delta.y > 5.0 and fh_delta.y < 12.0, "FH drive topspin delta should refine nominal 38 deg without double-tilting, got %.2f" % fh_delta.y)
+	_assert_true(absf(fh_delta.x) < 0.01 and absf(fh_delta.z) < 0.01, "Pure topspin drive delta should keep x/z near zero")
+
+	var chop_delta: Vector3 = RacketTiltSolver.solve_additive_delta_degrees(&"fh_chop_backspin", TableSpec.ShotMode.CHOP, -1.0, 0.0, false, false)
+	_assert_true(chop_delta.y < -2.0 and chop_delta.y > -8.0, "Heavy FH chop delta should open slightly past nominal -48 deg, got %.2f" % chop_delta.y)
+
+	var idle_delta: Vector3 = RacketTiltSolver.solve_additive_delta_degrees(&"idle_ready", TableSpec.ShotMode.DRIVE, 1.0, 0.5, false, false)
+	var full_drive: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.DRIVE, 1.0, 0.5, false, false)
+	_assert_true(idle_delta.is_equal_approx(full_drive), "Zero-nominal action delta must equal full solved tilt")
+	return true
+
+
 func _test_rigged_glb_skeleton_racket_and_23_actions() -> bool:
 	var packed: PackedScene = load(_RIG_SCENE_PATH) as PackedScene
 	_assert_true(packed != null, "Failed to load %s" % _RIG_SCENE_PATH)
@@ -117,9 +133,18 @@ func _test_rigged_glb_skeleton_racket_and_23_actions() -> bool:
 	var racket_mesh: MeshInstance3D = rig_root.find_child("JoolaRacket", true, false) as MeshInstance3D
 	var body_mesh: MeshInstance3D = rig_root.find_child("PlayerBody", true, false) as MeshInstance3D
 
-	_assert_true(skeleton != null and skeleton.get_bone_count() == 29, "Skeleton3D must exist with 29 bones")
-	_assert_true(skeleton != null and skeleton.find_bone("RacketGrip") >= 0 and skeleton.find_bone("RacketTilt") >= 0,
-		"Skeleton3D must include RacketGrip and RacketTilt bones")
+	_assert_true(skeleton != null and skeleton.get_bone_count() == 44, "Skeleton3D must exist with 44 bones, got %d" % (skeleton.get_bone_count() if skeleton != null else -1))
+	var required_bones: PackedStringArray = [
+		"UpperArmTwist.R", "UpperArmTwist.L", "ForearmTwist.R", "ForearmTwist.L",
+		"Thumb1.R", "Thumb2.R",
+		"Index1.R", "Index2.R", "Index3.R",
+		"Middle1.R", "Middle2.R", "Middle3.R",
+		"Ring1.R", "Ring2.R", "Ring3.R",
+		"Pinky1.R", "Pinky2.R", "Pinky3.R",
+		"RacketGrip", "RacketTilt",
+	]
+	for bone_name: String in required_bones:
+		_assert_true(skeleton != null and skeleton.find_bone(bone_name) >= 0, "Skeleton3D missing required bone: %s" % bone_name)
 	_assert_true(racket_attach != null and racket_attach.bone_name == "RacketTilt",
 		"RacketTilt BoneAttachment3D must bind to bone RacketTilt")
 	_assert_true(racket_mesh != null and racket_mesh.get_parent() == racket_attach,
@@ -133,6 +158,10 @@ func _test_rigged_glb_skeleton_racket_and_23_actions() -> bool:
 		_assert_true(anim_list.size() == 23, "GLB AnimationPlayer must contain 23 animations, got %d" % anim_list.size())
 		for expected: StringName in RacketTiltSolver.EXPECTED_ACTIONS:
 			_assert_true(anim_player.has_animation(expected), "Missing expected animation: %s" % String(expected))
+			var anim: Animation = anim_player.get_animation(expected)
+			if anim != null:
+				_assert_true(anim.length > 0.1 and anim.get_track_count() >= 40,
+					"Animation %s must have length > 0.1 and >= 40 tracks (got len=%.2f, tracks=%d)" % [String(expected), anim.length, anim.get_track_count()])
 
 	rig_root.free()
 	return true
@@ -184,6 +213,8 @@ func _test_player_rig_controller_applies_spin_tilt() -> bool:
 	var played: StringName = controller.play_shot(req, res, false)
 	_assert_true(played == &"fh_smash" and controller.get_current_action() == &"fh_smash",
 		"High flat hit play_shot must trigger fh_smash")
+	_assert_true(controller.get_tilt_blend_mode() == RacketTiltModifier.BlendMode.ADDITIVE,
+		"play_shot must run RacketTiltModifier in ADDITIVE blend mode")
 	_assert_true(anim_player.current_animation == "fh_smash", "AnimationPlayer should play fh_smash")
 
 	controller.set_speed_scale(0.45)
@@ -197,6 +228,37 @@ func _test_player_rig_controller_applies_spin_tilt() -> bool:
 	_assert_true(racket_mesh.material_override == null, "JoolaRacket must remain opaque without silhouette override")
 	controller.set_body_silhouette_alpha(1.0)
 	_assert_true(body_mesh.material_override == null, "Body silhouette alpha 1.0 must restore opaque PlayerBody material")
+
+	controller.free()
+	return true
+
+
+func _test_racket_tilt_modifier_additive_preserves_base_pose() -> bool:
+	var controller: PlayerRigController = PlayerRigController.new()
+	var skeleton: Skeleton3D = controller.get_skeleton()
+	var modifier: RacketTiltModifier = controller.get_tilt_modifier()
+	var bone_idx: int = skeleton.find_bone("RacketTilt")
+
+	_assert_true(modifier.blend_mode == RacketTiltModifier.BlendMode.ADDITIVE, "RacketTiltModifier must default to ADDITIVE mode")
+
+	var animated_base_q: Quaternion = RacketTiltSolver.degrees_to_quaternion(Vector3(0.0, 28.0, 0.0))
+	var delta_deg: Vector3 = Vector3(-16.0, 12.0, 6.0)
+	var delta_q: Quaternion = RacketTiltSolver.degrees_to_quaternion(delta_deg)
+	var expected_additive_q: Quaternion = (animated_base_q * delta_q).normalized()
+
+	skeleton.set_bone_pose_rotation(bone_idx, animated_base_q)
+	modifier.apply_tilt_immediate(delta_deg, 1.0, RacketTiltModifier.BlendMode.ADDITIVE)
+	var additive_pose_q: Quaternion = skeleton.get_bone_pose_rotation(bone_idx)
+	_assert_true(absf(additive_pose_q.dot(expected_additive_q)) > 0.999,
+		"ADDITIVE mode must compose base_quat * tilt_quat instead of overwriting animated wrist pose")
+	_assert_true(absf(additive_pose_q.dot(delta_q)) < 0.99,
+		"ADDITIVE result must differ from raw OVERRIDE tilt when base pose is non-identity")
+
+	skeleton.set_bone_pose_rotation(bone_idx, animated_base_q)
+	modifier.apply_tilt_immediate(delta_deg, 1.0, RacketTiltModifier.BlendMode.OVERRIDE)
+	var override_pose_q: Quaternion = skeleton.get_bone_pose_rotation(bone_idx)
+	_assert_true(absf(override_pose_q.dot(delta_q)) > 0.999,
+		"OVERRIDE mode must set RacketTilt directly to tilt_quat")
 
 	controller.free()
 	return true

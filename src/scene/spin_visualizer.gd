@@ -655,6 +655,12 @@ func _update_hud() -> void:
 	if display_action_idx < 0:
 		display_action_idx = _action_index
 
+	var tilt_mode_label: String = (
+		"ADD"
+		if _player_rig == null or _player_rig.get_tilt_blend_mode() == RacketTiltModifier.BlendMode.ADDITIVE
+		else "OVR"
+	)
+
 	_hud_label.text = "\n".join([
 		"Table Tennis Spin Visualizer (BallPhysics + ShotSolver + PlayerRig)",
 		"Shot: %s | Quality: %s | Smash: %s" % [
@@ -676,7 +682,8 @@ func _update_hud() -> void:
 			_manual_topspin,
 			_manual_sidespin,
 		],
-		"RacketTilt (x, y, z): (%+.1f, %+.1f, %+.1f) deg | Camera [C]: %s | Focus [Space]: %s" % [
+		"RacketTilt [%s] (x, y, z): (%+.1f, %+.1f, %+.1f) deg | Camera [C]: %s | Focus [Space]: %s" % [
+			tilt_mode_label,
 			tilt_deg.x,
 			tilt_deg.y,
 			tilt_deg.z,

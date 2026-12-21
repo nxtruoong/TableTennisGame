@@ -1,7 +1,13 @@
 class_name RacketTiltModifier
 extends SkeletonModifier3D
 
+enum BlendMode {
+	ADDITIVE,
+	OVERRIDE,
+}
+
 @export var bone_name: String = "RacketTilt"
+@export var blend_mode: BlendMode = BlendMode.ADDITIVE
 @export var target_tilt_degrees: Vector3 = Vector3.ZERO
 @export_range(0.0, 1.0) var override_weight: float = 1.0
 @export var smooth_speed: float = 18.0
@@ -24,15 +30,17 @@ func _process_modification() -> void:
 	var blend: float = clampf(override_weight, 0.0, 1.0)
 	if blend <= 0.0:
 		return
-	var tilt_quat: Quaternion = RacketTiltSolver.degrees_to_quaternion(current_tilt_degrees)
-	if blend >= 1.0:
-		skeleton.set_bone_pose_rotation(bone_idx, tilt_quat)
-		return
 	var base_quat: Quaternion = skeleton.get_bone_pose_rotation(bone_idx)
-	skeleton.set_bone_pose_rotation(bone_idx, base_quat.slerp(tilt_quat, blend))
+	var tilt_quat: Quaternion = RacketTiltSolver.degrees_to_quaternion(current_tilt_degrees)
+	var target_quat: Quaternion = (base_quat * tilt_quat).normalized() if blend_mode == BlendMode.ADDITIVE else tilt_quat
+	if blend >= 1.0:
+		skeleton.set_bone_pose_rotation(bone_idx, target_quat)
+		return
+	skeleton.set_bone_pose_rotation(bone_idx, base_quat.slerp(target_quat, blend))
 
 
-func apply_tilt_immediate(tilt_deg: Vector3, weight: float = 1.0) -> void:
+func apply_tilt_immediate(tilt_deg: Vector3, weight: float = 1.0, mode: BlendMode = blend_mode) -> void:
+	blend_mode = mode
 	target_tilt_degrees = tilt_deg
 	current_tilt_degrees = tilt_deg
 	override_weight = clampf(weight, 0.0, 1.0)
