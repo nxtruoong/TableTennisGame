@@ -73,7 +73,7 @@ static func solve(request: ShotRequest) -> ShotResult:
 		if phase == ShotResult.ContactPhase.ON_THE_RISE:
 			desired_speed *= 1.08
 			min_clearance = maxf(0.028, min_clearance - 0.012)
-			phase_timing_mult = 0.88
+			phase_timing_mult = clampf(request.early_rise_timing_mult, 0.25, 0.90)
 		elif phase == ShotResult.ContactPhase.AT_APEX:
 			phase_timing_mult = 1.12
 
@@ -95,7 +95,7 @@ static func solve(request: ShotRequest) -> ShotResult:
 		dir_z
 	)
 
-	var timing_scale: float = rub.timing_window_mult * phase_timing_mult
+	var timing_scale: float = rub.timing_window_mult * phase_timing_mult * clampf(request.timing_window_scale, 0.40, 1.60)
 	if request.in_sweet_spot:
 		timing_scale *= _SWEET_SPOT_WINDOW_MULT
 	if request.sidestep_tilted:

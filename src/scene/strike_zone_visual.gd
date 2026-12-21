@@ -20,8 +20,10 @@ var _split_mat: StandardMaterial3D = null
 
 var _current_zone_color: Color = Color(0.98, 0.99, 1.0, 0.92)
 var _current_sweet_color: Color = Color(0.24, 0.96, 0.48, 0.92)
-var _current_zone_radius: float = PlayerFootworkSim.COMFORT_REACH_RADIUS
-var _current_sweet_radius: float = PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS
+var _current_zone_radii_xz: Vector2 = Vector2(PlayerFootworkSim.COMFORT_REACH_RADIUS, PlayerFootworkSim.COMFORT_REACH_RADIUS)
+var _current_sweet_radii_xz: Vector2 = Vector2(PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS, PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS)
+var _current_zone_offset_xz: Vector2 = Vector2.ZERO
+var _current_sweet_offset_xz: Vector2 = Vector2.ZERO
 
 
 func _ready() -> void:
@@ -42,9 +44,9 @@ func _build_meshes() -> void:
 	_strike_zone_mesh.mesh = unit_quad
 	_strike_zone_mesh.position.y = _HIT_PLANE_Y
 	_strike_zone_mesh.scale = Vector3(
-		PlayerFootworkSim.COMFORT_REACH_RADIUS,
+		_current_zone_radii_xz.x,
 		1.0,
-		PlayerFootworkSim.COMFORT_REACH_RADIUS
+		_current_zone_radii_xz.y
 	)
 	_strike_zone_mat = ShaderMaterial.new()
 	_strike_zone_mat.shader = _ZONE_SHADER
@@ -75,9 +77,9 @@ func _build_meshes() -> void:
 	_sweet_disc.mesh = unit_quad
 	_sweet_disc.position.y = _SWEET_PLANE_Y
 	_sweet_disc.scale = Vector3(
-		PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS,
+		_current_sweet_radii_xz.x,
 		1.0,
-		PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS
+		_current_sweet_radii_xz.y
 	)
 	_sweet_mat = ShaderMaterial.new()
 	_sweet_mat.shader = _ZONE_SHADER
@@ -154,28 +156,28 @@ func sync_state(fw_state: PlayerFootworkState, eval: StrikeReachEval) -> void:
 		zone_rim = 0.22
 
 	_current_zone_color = zone_color
-	_current_zone_radius = (
-		PlayerFootworkSim.MAX_DIVE_REACH_RADIUS
-		if fw_state.tier == PlayerFootworkState.Tier.DIVE
-		else PlayerFootworkSim.COMFORT_REACH_RADIUS
-	)
-	_strike_zone_mesh.scale = Vector3(_current_zone_radius, 1.0, _current_zone_radius)
+	var zone_offset: Vector2 = eval.strike_zone_center_xz - fw_state.position_xz
+	_current_zone_offset_xz = zone_offset
+	_current_zone_radii_xz = eval.strike_zone_radius_xz
+	_strike_zone_mesh.position = Vector3(zone_offset.x, _HIT_PLANE_Y, zone_offset.y)
+	_strike_zone_mesh.scale = Vector3(_current_zone_radii_xz.x, 1.0, _current_zone_radii_xz.y)
 	_strike_zone_mat.set_shader_parameter("zone_color", zone_color)
 	_strike_zone_mat.set_shader_parameter("fill_alpha", zone_fill)
 	_strike_zone_mat.set_shader_parameter("rim_alpha", zone_rim)
 
-	var radius_scale: float = _current_zone_radius / PlayerFootworkSim.COMFORT_REACH_RADIUS
-	_outer_ring.scale = Vector3(radius_scale, 1.0, radius_scale)
+	_outer_ring.position = Vector3(zone_offset.x, 0.010, zone_offset.y)
+	_outer_ring.scale = Vector3(
+		_current_zone_radii_xz.x / PlayerFootworkSim.COMFORT_REACH_RADIUS,
+		1.0,
+		_current_zone_radii_xz.y / PlayerFootworkSim.COMFORT_REACH_RADIUS
+	)
 	_outer_mat.albedo_color = Color(zone_color.r, zone_color.g, zone_color.b, 0.16)
 
 	var sweet_offset: Vector2 = eval.sweet_spot_center_xz - fw_state.position_xz
-	_current_sweet_radius = (
-		PlayerFootworkSim.TILTED_SWEET_SPOT_RADIUS
-		if eval.sidestep_tilted
-		else PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS
-	)
+	_current_sweet_offset_xz = sweet_offset
+	_current_sweet_radii_xz = eval.sweet_spot_radius_xz
 	_sweet_disc.position = Vector3(sweet_offset.x, _SWEET_PLANE_Y, sweet_offset.y)
-	_sweet_disc.scale = Vector3(_current_sweet_radius, 1.0, _current_sweet_radius)
+	_sweet_disc.scale = Vector3(_current_sweet_radii_xz.x, 1.0, _current_sweet_radii_xz.y)
 
 	var sweet_color: Color = Color(0.24, 0.96, 0.48, 0.92)
 	var sweet_fill: float = 0.28
@@ -229,11 +231,31 @@ func get_sweet_spot_color() -> Color:
 	return _current_sweet_color
 
 
+func get_strike_zone_radii_xz() -> Vector2:
+	_ensure_meshes()
+	return _current_zone_radii_xz
+
+
+func get_sweet_spot_radii_xz() -> Vector2:
+	_ensure_meshes()
+	return _current_sweet_radii_xz
+
+
+func get_strike_zone_offset_xz() -> Vector2:
+	_ensure_meshes()
+	return _current_zone_offset_xz
+
+
+func get_sweet_spot_offset_xz() -> Vector2:
+	_ensure_meshes()
+	return _current_sweet_offset_xz
+
+
 func get_strike_zone_radius() -> float:
 	_ensure_meshes()
-	return _current_zone_radius
+	return maxf(_current_zone_radii_xz.x, _current_zone_radii_xz.y)
 
 
 func get_sweet_spot_radius() -> float:
 	_ensure_meshes()
-	return _current_sweet_radius
+	return maxf(_current_sweet_radii_xz.x, _current_sweet_radii_xz.y)

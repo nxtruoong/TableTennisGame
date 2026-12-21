@@ -119,8 +119,45 @@ func play_shot(req: ShotRequest, res: ShotResult, is_backhand: bool = false) -> 
 		_tilt_modifier.override_weight = 1.0
 		_tilt_modifier.target_tilt_degrees = delta_deg
 	play_action(action_name, 0.10, false)
-	var anim: Animation = _animation_player.get_animation(action_name) if _animation_player != null else null
+	var anim: Animation = (
+		_animation_player.get_animation(action_name)
+		if (_animation_player != null and _animation_player.has_animation(action_name))
+		else null
+	)
 	_stroke_lock_timer = minf(anim.length * 0.72, 0.62) if anim != null else 0.45
+	return action_name
+
+
+func play_whiff_swing(
+	mode: TableSpec.ShotMode,
+	topspin_input: float,
+	sidespin_input: float,
+	stroke_distance: float,
+	is_backhand: bool
+) -> StringName:
+	_ensure_initialized()
+	var action_name: StringName = RacketTiltSolver.action_for_shot(
+		mode,
+		topspin_input,
+		sidespin_input,
+		stroke_distance,
+		is_backhand,
+		false
+	)
+	var delta_deg: Vector3 = RacketTiltSolver.solve_additive_delta_degrees(
+		action_name,
+		mode,
+		topspin_input,
+		sidespin_input,
+		is_backhand,
+		false
+	)
+	if _tilt_modifier != null:
+		_tilt_modifier.blend_mode = RacketTiltModifier.BlendMode.ADDITIVE
+		_tilt_modifier.override_weight = 1.0
+		_tilt_modifier.target_tilt_degrees = delta_deg
+	play_action(action_name, 0.08, false)
+	_stroke_lock_timer = 0.28
 	return action_name
 
 

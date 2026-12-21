@@ -66,24 +66,39 @@ static func decide(
 		elif ball_heading_to_me and dist >= SIDESTEP_TRIGGER_DIST and ball.position.z * side_sign > -0.25 and ai_state.sidestep_cooldown <= 0.0:
 			cmd.trigger_sidestep = true
 
+	var desired_stance: TableSpec.Stance = TableSpec.Stance.FOREHAND
+	var right_x: float = 1.0 if my_side == TableSpec.CourtSide.PLAYER else -1.0
+	if ball_heading_to_me:
+		var incoming_top: float = TableSpec.topspin_along_travel(ball.spin, side_sign)
+		var local_ball_x: float = (ball.position.x - ai_state.position_xz.x) * right_x
+		if incoming_top < -120.0 and ball.position.z * side_sign < 1.25:
+			desired_stance = TableSpec.Stance.PUSH
+		elif local_ball_x < -0.06:
+			desired_stance = TableSpec.Stance.BACKHAND
+		else:
+			desired_stance = TableSpec.Stance.FOREHAND
+
 	var should_strike: bool = false
 	var shot_req: ShotRequest = null
 	var reach_eval: StrikeReachEval = null
 
 	if ball_heading_to_me and my_bounces == 1 and ball.position.z * side_sign >= 0.85:
-		reach_eval = PlayerFootworkSim.evaluate_contact(ai_state, ball.position)
+		var eval_state: PlayerFootworkState = ai_state.duplicate_state()
+		eval_state.stance = desired_stance
+		reach_eval = PlayerFootworkSim.evaluate_contact(eval_state, ball.position)
 		var ball_near_strike_depth: bool = (ai_state.position_xz.y - ball.position.z) * side_sign <= 0.68
 		var rising_ok: bool = style == RubberProfile.Archetype.SPEED_SMASHER and ball.position.y >= TableSpec.TABLE_HEIGHT + 0.16
 		var falling_or_apex: bool = rising_ok or ball.velocity.y <= 0.65 or ball.position.y >= TableSpec.TABLE_HEIGHT + 0.28
 		if reach_eval.reachable and ball_near_strike_depth and falling_or_apex:
 			should_strike = true
-			shot_req = _build_return_request(ai_state, ball, reach_eval, rally_hits, difficulty, side_sign, opponent_pos_xz, ai_rubber)
+			shot_req = _build_return_request(eval_state, ball, reach_eval, rally_hits, difficulty, side_sign, opponent_pos_xz, ai_rubber)
 
 	return {
 		"footwork_input": cmd,
 		"should_strike": should_strike,
 		"shot_request": shot_req,
 		"reach_eval": reach_eval,
+		"desired_stance": desired_stance,
 	}
 
 

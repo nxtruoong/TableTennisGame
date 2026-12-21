@@ -13,7 +13,7 @@ func run_all() -> void:
 	_run_case("racket_tilt_solver_spin_signs", _test_racket_tilt_solver_spin_signs)
 	_run_case("racket_tilt_solver_action_mapping", _test_racket_tilt_solver_action_mapping)
 	_run_case("racket_tilt_solver_additive_delta", _test_racket_tilt_solver_additive_delta)
-	_run_case("rigged_glb_skeleton_racket_and_23_actions", _test_rigged_glb_skeleton_racket_and_23_actions)
+	_run_case("rigged_glb_skeleton_racket_and_25_actions", _test_rigged_glb_skeleton_racket_and_25_actions)
 	_run_case("player_rig_controller_applies_spin_tilt", _test_player_rig_controller_applies_spin_tilt)
 	_run_case("racket_tilt_modifier_additive_preserves_base_pose", _test_racket_tilt_modifier_additive_preserves_base_pose)
 	_run_case("player_rig_controller_syncs_footwork_and_urgent_actions", _test_player_rig_controller_syncs_footwork)
@@ -89,14 +89,15 @@ func _test_racket_tilt_solver_spin_signs() -> bool:
 
 
 func _test_racket_tilt_solver_action_mapping() -> bool:
-	_assert_true(RacketTiltSolver.EXPECTED_ACTIONS.size() == 23, "Expected 23 actions, got %d" % RacketTiltSolver.EXPECTED_ACTIONS.size())
+	_assert_true(RacketTiltSolver.EXPECTED_ACTIONS.size() == 25, "Expected 25 actions, got %d" % RacketTiltSolver.EXPECTED_ACTIONS.size())
 	_assert_true(RacketTiltSolver.LOOPING_ACTIONS.size() == 7, "Expected 7 looping actions, got %d" % RacketTiltSolver.LOOPING_ACTIONS.size())
 
 	for loop_act: StringName in RacketTiltSolver.LOOPING_ACTIONS:
 		_assert_true(RacketTiltSolver.is_looping_action(loop_act), "Expected %s to be looping" % String(loop_act))
 	_assert_true(not RacketTiltSolver.is_looping_action(&"fh_drive_topspin"), "fh_drive_topspin must be one-shot")
 	_assert_true(not RacketTiltSolver.is_looping_action(&"fh_smash"), "fh_smash must be one-shot")
-	_assert_true(not RacketTiltSolver.is_looping_action(&"push_short"), "push_short must be one-shot")
+	_assert_true(not RacketTiltSolver.is_looping_action(&"fh_push"), "fh_push must be one-shot")
+	_assert_true(not RacketTiltSolver.is_looping_action(&"bh_push"), "bh_push must be one-shot")
 
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.DRIVE, 0.95, 0.0, 0.75, false, false) == &"fh_drive_topspin", "FH drive maps to fh_drive_topspin")
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.DRIVE, 0.95, 0.0, 0.75, true, false) == &"bh_drive_topspin", "BH drive maps to bh_drive_topspin")
@@ -104,8 +105,8 @@ func _test_racket_tilt_solver_action_mapping() -> bool:
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.DRIVE, 0.10, -1.0, 0.60, false, false) == &"fh_sidespin_left", "FH left sidespin maps to fh_sidespin_left")
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.CHOP, -1.0, 0.0, 0.80, false, false) == &"fh_chop_backspin", "FH chop maps to fh_chop_backspin")
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.CHOP, -1.0, 0.0, 0.80, true, false) == &"bh_chop_backspin", "BH chop maps to bh_chop_backspin")
-	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.PUSH, -0.85, 0.0, 0.15, false, false) == &"push_short", "Short push maps to push_short")
-	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.PUSH, -0.85, 0.0, 0.90, false, false) == &"push_long", "Long push maps to push_long")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.PUSH, -0.85, 0.0, 0.15, false, false) == &"fh_push", "Forehand push maps to fh_push")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.PUSH, -0.85, 0.0, 0.90, true, false) == &"bh_push", "Backhand push maps to bh_push")
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, 0.60, false, false) == &"fh_flat_hit", "Flat hit maps to fh_flat_hit")
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, 0.60, false, true) == &"fh_smash", "High smash maps to fh_smash")
 	return true
@@ -119,13 +120,18 @@ func _test_racket_tilt_solver_additive_delta() -> bool:
 	var chop_delta: Vector3 = RacketTiltSolver.solve_additive_delta_degrees(&"fh_chop_backspin", TableSpec.ShotMode.CHOP, -1.0, 0.0, false, false)
 	_assert_true(chop_delta.y < -2.0 and chop_delta.y > -8.0, "Heavy FH chop delta should open slightly past nominal -48 deg, got %.2f" % chop_delta.y)
 
+	var fh_push_delta: Vector3 = RacketTiltSolver.solve_additive_delta_degrees(&"fh_push", TableSpec.ShotMode.PUSH, -0.90, 0.0, false, false)
+	var bh_push_delta: Vector3 = RacketTiltSolver.solve_additive_delta_degrees(&"bh_push", TableSpec.ShotMode.PUSH, -0.90, 0.0, true, false)
+	_assert_true(absf(fh_push_delta.y) < 10.0 and absf(bh_push_delta.y) < 10.0,
+		"fh_push and bh_push nominal tilts must closely match PUSH solver without double-tilting (fh=%.2f, bh=%.2f)" % [fh_push_delta.y, bh_push_delta.y])
+
 	var idle_delta: Vector3 = RacketTiltSolver.solve_additive_delta_degrees(&"idle_ready", TableSpec.ShotMode.DRIVE, 1.0, 0.5, false, false)
 	var full_drive: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.DRIVE, 1.0, 0.5, false, false)
 	_assert_true(idle_delta.is_equal_approx(full_drive), "Zero-nominal action delta must equal full solved tilt")
 	return true
 
 
-func _test_rigged_glb_skeleton_racket_and_23_actions() -> bool:
+func _test_rigged_glb_skeleton_racket_and_25_actions() -> bool:
 	var packed: PackedScene = load(_RIG_SCENE_PATH) as PackedScene
 	_assert_true(packed != null, "Failed to load %s" % _RIG_SCENE_PATH)
 	if packed == null:
@@ -162,7 +168,7 @@ func _test_rigged_glb_skeleton_racket_and_23_actions() -> bool:
 
 	if anim_player != null:
 		var anim_list: PackedStringArray = anim_player.get_animation_list()
-		_assert_true(anim_list.size() == 23, "GLB AnimationPlayer must contain 23 animations, got %d" % anim_list.size())
+		_assert_true(anim_list.size() == 25, "GLB AnimationPlayer must contain 25 animations, got %d" % anim_list.size())
 		for expected: StringName in RacketTiltSolver.EXPECTED_ACTIONS:
 			_assert_true(anim_player.has_animation(expected), "Missing expected animation: %s" % String(expected))
 			var anim: Animation = anim_player.get_animation(expected)
@@ -323,8 +329,9 @@ func _test_player_rig_controller_syncs_footwork() -> bool:
 func _test_strike_zone_visual_syncs() -> bool:
 	var vis: StrikeZoneVisual = StrikeZoneVisual.new()
 	var fw: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
-	var ready_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.24, 0.92, fw.position_xz.y - 0.50))
-	vis.sync_state(fw, ready_eval)
+	fw.stance = TableSpec.Stance.FOREHAND
+	var fh_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.36, 0.92, fw.position_xz.y - 0.50))
+	vis.sync_state(fw, fh_eval)
 
 	var base_zone_col: Color = vis.get_strike_zone_color()
 	var base_sweet_col: Color = vis.get_sweet_spot_color()
@@ -332,31 +339,43 @@ func _test_strike_zone_visual_syncs() -> bool:
 		"Balanced Strike Zone must render as faded white, got %s" % str(base_zone_col))
 	_assert_true(base_sweet_col.g > 0.85 and base_sweet_col.g > base_sweet_col.r + 0.40 and base_sweet_col.g > base_sweet_col.b + 0.30,
 		"Sweet Spot must render as faded green, got %s" % str(base_sweet_col))
-	_assert_true(vis._strike_zone_mesh.position.y > TableSpec.TABLE_HEIGHT and vis._sweet_disc.position.y > vis._strike_zone_mesh.position.y,
-		"Faded white Strike Zone and faded green Sweet Spot must project cleanly at hitting height above table")
+	_assert_true(vis.get_strike_zone_offset_xz().x > 0.25,
+		"Forehand Strike Zone must shift onto right wing (+X), got %.2f" % vis.get_strike_zone_offset_xz().x)
 
+	fw.stance = TableSpec.Stance.BACKHAND
+	var bh_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x - 0.30, 0.92, fw.position_xz.y - 0.50))
+	vis.sync_state(fw, bh_eval)
+	_assert_true(vis.get_strike_zone_offset_xz().x < -0.20,
+		"Backhand Strike Zone must shift onto left wing (-X), got %.2f" % vis.get_strike_zone_offset_xz().x)
+
+	fw.stance = TableSpec.Stance.PUSH
+	var push_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x, 0.92, fw.position_xz.y - 0.54))
+	vis.sync_state(fw, push_eval)
+	_assert_true(absf(vis.get_strike_zone_offset_xz().x) < 0.05 and vis.get_strike_zone_radii_xz().x > fh_eval.strike_zone_radius_xz.x + 0.30,
+		"Push Strike Zone must center on X and widen dual-side ellipse (radii=%s)" % str(vis.get_strike_zone_radii_xz()))
+	_assert_true(vis.get_sweet_spot_radii_xz().x > fh_eval.sweet_spot_radius_xz.x + 0.20,
+		"Push Sweet Spot must widen horizontally to cover both wings (radii=%s)" % str(vis.get_sweet_spot_radii_xz()))
+
+	fw.stance = TableSpec.Stance.FOREHAND
 	fw.sidestep_tilt_timer = 0.30
 	fw.sidestep_tilt_dir = 1.0
-	var eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.42, 0.92, fw.position_xz.y - 0.50))
+	var eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.50, 0.92, fw.position_xz.y - 0.50))
 	vis.sync_state(fw, eval)
 
 	_assert_true(vis.position.is_equal_approx(Vector3(fw.position_xz.x, 0.0, fw.position_xz.y)),
 		"StrikeZoneVisual must track player XZ")
 	_assert_true(vis.get_sweet_spot_radius() > PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS + 0.08,
 		"Sidestep tilt must enlarge sweet spot radius visually, got %.2f" % vis.get_sweet_spot_radius())
-	_assert_true(vis._balance_bar.position.z > 0.0,
-		"Player balance bar must sit behind player heels (+z)")
 
 	fw.tier = PlayerFootworkState.Tier.DIVE
 	fw.balance = 0.25
-	vis.sync_state(fw, eval)
-	_assert_true(vis.get_strike_zone_radius() > 1.5,
-		"Dive must expand Strike Zone reach visually, got %.2f" % vis.get_strike_zone_radius())
+	var dive_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.90, 0.92, fw.position_xz.y - 0.45))
+	vis.sync_state(fw, dive_eval)
+	_assert_true(vis.get_strike_zone_radii_xz().x > fh_eval.strike_zone_radius_xz.x * 1.40,
+		"Dive must expand elliptical Strike Zone reach visually, got %s" % str(vis.get_strike_zone_radii_xz()))
 	var danger_col: Color = vis.get_strike_zone_color()
 	_assert_true(danger_col.r > 0.9 and danger_col.g < 0.45,
 		"Low balance must shift Strike Zone to crimson warning")
-	_assert_true(vis._balance_bar.scale.x < 0.30,
-		"Balance bar scale must reflect low balance 0.25, got %.2f" % vis._balance_bar.scale.x)
 
 	vis.free()
 	return true
@@ -370,14 +389,36 @@ func _test_game_config_speed_levels() -> bool:
 		"Speed level 1 must map to MIN_TIME_SCALE")
 	_assert_true(is_equal_approx(GameConfig.time_scale_for_level(10), GameConfig.MAX_TIME_SCALE),
 		"Speed level 10 must map to MAX_TIME_SCALE")
-	var prev: float = 0.0
+	var prev_spd: float = 0.0
+	var prev_sens: float = 0.0
+	var prev_win: float = 9.0
+	var prev_rise: float = 9.0
 	for lvl: int in range(1, 11):
 		var sc: float = GameConfig.time_scale_for_level(lvl)
-		_assert_true(sc > prev, "Game speed scale must increase monotonically at level %d" % lvl)
-		prev = sc
+		var sens: float = GameConfig.swipe_sensitivity_scale_for_level(lvl)
+		var win: float = GameConfig.timing_window_scale_for_level(lvl)
+		var rise: float = GameConfig.early_rise_timing_mult_for_level(lvl)
+		_assert_true(sc > prev_spd, "Game speed scale must increase monotonically at level %d" % lvl)
+		_assert_true(sens > prev_sens, "Swipe sensitivity scale must increase monotonically at level %d" % lvl)
+		_assert_true(win < prev_win, "Timing window scale must tighten monotonically at level %d" % lvl)
+		_assert_true(rise < prev_rise, "Early rise timing mult must tighten monotonically at level %d" % lvl)
+		prev_spd = sc
+		prev_sens = sens
+		prev_win = win
+		prev_rise = rise
+	_assert_true(absf(cfg.swipe_sensitivity_scale() - 1.05) < 0.01,
+		"Default swipe sensitivity level 5 must map to ~1.05x, got %.3f" % cfg.swipe_sensitivity_scale())
+	_assert_true(absf(cfg.early_rise_timing_mult() - 0.46) < 0.02,
+		"Default timing strictness level 6 must map early rise mult to ~0.46x, got %.3f" % cfg.early_rise_timing_mult())
 	_assert_true(cfg.set_speed_level(-5) == 1 and cfg.set_speed_level(42) == 10,
 		"set_speed_level must clamp strictly to 1..10")
 	_assert_true(cfg.adjust_speed_level(-3) == 7, "adjust_speed_level(-3) from 10 must yield 7")
+	_assert_true(cfg.set_swipe_sensitivity_level(-2) == 1 and cfg.set_swipe_sensitivity_level(99) == 10,
+		"set_swipe_sensitivity_level must clamp strictly to 1..10")
+	_assert_true(cfg.adjust_swipe_sensitivity_level(-4) == 6, "adjust_swipe_sensitivity_level(-4) from 10 must yield 6")
+	_assert_true(cfg.set_timing_strictness_level(0) == 1 and cfg.set_timing_strictness_level(20) == 10,
+		"set_timing_strictness_level must clamp strictly to 1..10")
+	_assert_true(cfg.adjust_timing_strictness_level(-2) == 8, "adjust_timing_strictness_level(-2) from 10 must yield 8")
 	return true
 
 

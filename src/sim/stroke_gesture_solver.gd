@@ -1,60 +1,112 @@
 class_name StrokeGestureSolver
 extends RefCounted
 
-const DOWN_CHOP_THRESHOLD_PX: float = 42.0
-const SIDE_SWIPE_THRESHOLD_PX: float = 26.0
+const DOWN_CHOP_THRESHOLD_PX: float = 36.0
 
 
-static func solve_gesture(
-	base_mode: TableSpec.ShotMode,
-	base_topspin: float,
-	base_sidespin: float,
-	start_mouse: Vector2,
-	end_mouse: Vector2,
+static func resolve_spin_chord(
+	btn_top: bool,
+	btn_back: bool,
+	btn_left: bool,
+	btn_right: bool,
+	btn_flat: bool
+) -> Vector2:
+	var topspin_raw: float = (1.0 if btn_top else 0.0) - (1.0 if btn_back else 0.0)
+	var sidespin_raw: float = (1.0 if btn_right else 0.0) - (1.0 if btn_left else 0.0)
+	if btn_flat:
+		topspin_raw = 0.0
+	return Vector2(topspin_raw, sidespin_raw)
+
+
+static func solve_stance_gesture(
+	stance: TableSpec.Stance,
+	btn_top: bool,
+	btn_back: bool,
+	btn_left: bool,
+	btn_right: bool,
+	btn_flat: bool,
+	swipe_delta_px: Vector2,
+	peak_vel_px_per_sec: float,
 	viewport_size: Vector2,
-	charge_time_sec: float,
-	peak_swipe_speed_norm: float
+	sensitivity_scale: float = 1.0
 ) -> Dictionary:
-	var vp_w: float = maxf(viewport_size.x, 1.0)
 	var vp_h: float = maxf(viewport_size.y, 1.0)
-	var dy_up: float = start_mouse.y - end_mouse.y
-	var dx_right: float = end_mouse.x - start_mouse.x
+	var norm_vel: float = (maxf(peak_vel_px_per_sec, 0.0) / vp_h) * clampf(sensitivity_scale, 0.35, 2.20)
+	var speed_band: String = "SLOW"
+	var stroke_speed: float = 0.22
+	if norm_vel < 0.75:
+		speed_band = "SLOW"
+		stroke_speed = lerpf(0.22, 0.48, norm_vel / 0.75)
+	elif norm_vel < 1.65:
+		speed_band = "MED"
+		stroke_speed = lerpf(0.48, 0.82, (norm_vel - 0.75) / 0.90)
+	else:
+		speed_band = "FAST"
+		stroke_speed = lerpf(0.82, 1.24, clampf((norm_vel - 1.65) / 1.40, 0.0, 1.0))
 
-	var travel_norm: float = clampf(absf(dy_up) / (vp_h * 0.24), 0.14, 1.0)
-	var swipe_vec_norm: float = Vector2(dx_right / vp_w, dy_up / vp_h).length()
-	var speed_from_swipe: float = clampf(swipe_vec_norm * 1.9 + peak_swipe_speed_norm * 0.42, 0.0, 0.72)
-	var stroke_speed: float = clampf(0.34 + charge_time_sec * 1.05 + speed_from_swipe, 0.28, 1.28)
+	var dy_up: float = -swipe_delta_px.y
+	var raw_chord: Vector2 = resolve_spin_chord(btn_top, btn_back, btn_left, btn_right, btn_flat)
+	var topspin_in: float = raw_chord.x
+	var sidespin_in: float = raw_chord.y
+	var stripped_forbidden_spin: bool = false
+	var mode: TableSpec.ShotMode = TableSpec.ShotMode.DRIVE
+	var stroke_distance: float = clampf(maxf(absf(dy_up) / (vp_h * 0.24), (stroke_speed - 0.22) / 0.95), 0.20, 1.0)
 
-	var mode: TableSpec.ShotMode = base_mode
-	var topspin_in: float = base_topspin
-	var sidespin_in: float = base_sidespin
-
-	if base_mode == TableSpec.ShotMode.DRIVE:
+	if stance == TableSpec.Stance.PUSH:
+		mode = TableSpec.ShotMode.PUSH
+		if topspin_in > 0.0:
+			topspin_in = 0.0
+			stripped_forbidden_spin = true
+		elif topspin_in < 0.0:
+			topspin_in = -0.90
+		else:
+			topspin_in = 0.0
+		stroke_distance = clampf(maxf(absf(dy_up) / (vp_h * 0.22), (stroke_speed - 0.22) / 0.85), 0.12, 0.96)
+	else:
 		if dy_up < -DOWN_CHOP_THRESHOLD_PX:
 			mode = TableSpec.ShotMode.CHOP
-			topspin_in = -clampf(0.75 + absf(dy_up) / (vp_h * 0.35), 0.75, 1.0)
-		elif dy_up > 24.0:
-			var up_brush: float = clampf(dy_up / (vp_h * 0.22), 0.0, 1.0)
-			topspin_in = clampf(maxf(base_topspin, 0.55) + up_brush * 0.35, -1.0, 1.0)
-	elif base_mode == TableSpec.ShotMode.PUSH:
-		travel_norm = clampf(absf(dy_up) / (vp_h * 0.22), 0.10, 1.0)
-		if absf(dy_up) < 16.0:
-			travel_norm = clampf(0.18 + charge_time_sec * 1.6, 0.12, 0.95)
-
-	if absf(dx_right) >= SIDE_SWIPE_THRESHOLD_PX:
-		var side_delta: float = clampf(dx_right / (vp_w * 0.14), -0.90, 0.90)
-		sidespin_in = clampf(sidespin_in + side_delta, -1.0, 1.0)
+			if topspin_in > 0.0:
+				topspin_in = 0.0
+				stripped_forbidden_spin = true
+			if topspin_in < 0.0:
+				topspin_in = -1.0
+			elif absf(sidespin_in) > 0.05 and not stripped_forbidden_spin and not btn_flat and not btn_top:
+				topspin_in = -0.35
+			else:
+				topspin_in = 0.0
+		else:
+			if topspin_in < 0.0:
+				topspin_in = 0.0
+				stripped_forbidden_spin = true
+			topspin_in = clampf(topspin_in, 0.0, 1.0)
+			if topspin_in <= 0.001 and absf(sidespin_in) < 0.05:
+				mode = TableSpec.ShotMode.FLAT_HIT
+			else:
+				mode = TableSpec.ShotMode.DRIVE
 
 	return {
 		"mode": mode,
 		"topspin_input": topspin_in,
 		"sidespin_input": sidespin_in,
 		"stroke_speed": stroke_speed,
-		"stroke_distance": travel_norm,
+		"stroke_distance": stroke_distance,
+		"speed_band": speed_band,
+		"stripped_forbidden_spin": stripped_forbidden_spin,
+		"norm_velocity": norm_vel,
 	}
 
 
-static func compute_timing_error(ball_z: float, player_z: float, side: TableSpec.CourtSide) -> float:
+static func compute_timing_error(
+	ball_z: float,
+	player_z: float,
+	side: TableSpec.CourtSide,
+	ball_vel_y: float = 0.0
+) -> float:
 	var side_sign: float = 1.0 if side == TableSpec.CourtSide.PLAYER else -1.0
 	var optimal_z: float = player_z - 0.50 * side_sign
-	return clampf((ball_z - optimal_z) * side_sign * 0.22, -0.35, 0.35)
+	var raw_err: float = (ball_z - optimal_z) * side_sign * 0.42
+	if ball_vel_y > 0.25:
+		var rise_penalty: float = 0.045 * clampf(ball_vel_y / 3.5, 0.0, 1.0)
+		var penalty_sign: float = -1.0 if raw_err <= 0.0 else 1.0
+		raw_err += penalty_sign * rise_penalty
+	return clampf(raw_err, -0.35, 0.35)

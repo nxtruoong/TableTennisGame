@@ -23,6 +23,8 @@ const EXPECTED_ACTIONS: Array[StringName] = [
 	&"bh_chop_backspin",
 	&"push_short",
 	&"push_long",
+	&"fh_push",
+	&"bh_push",
 	&"serve_toss_stroke",
 	&"off_balance_stumble",
 ]
@@ -134,6 +136,10 @@ static func nominal_tilt_degrees(action_name: StringName) -> Vector3:
 			return Vector3(0.0, -38.0, 0.0)
 		&"push_long":
 			return Vector3(0.0, -44.0, 0.0)
+		&"fh_push":
+			return Vector3(0.0, -38.0, 0.0)
+		&"bh_push":
+			return Vector3(0.0, 38.0, 0.0)
 		&"serve_toss_stroke":
 			return Vector3(26.0, -34.0, 0.0)
 		&"off_balance_stumble":
@@ -166,7 +172,7 @@ static func action_for_shot(
 	mode: TableSpec.ShotMode,
 	topspin_input: float,
 	sidespin_input: float,
-	stroke_distance: float = 0.5,
+	_stroke_distance: float = 0.5,
 	is_backhand: bool = false,
 	is_smash: bool = false
 ) -> StringName:
@@ -178,7 +184,7 @@ static func action_for_shot(
 		TableSpec.ShotMode.CHOP:
 			return &"bh_chop_backspin" if is_backhand else &"fh_chop_backspin"
 		TableSpec.ShotMode.PUSH:
-			return &"push_short" if stroke_distance < 0.5 else &"push_long"
+			return &"bh_push" if is_backhand else &"fh_push"
 		TableSpec.ShotMode.DRIVE:
 			if is_backhand:
 				return &"bh_drive_topspin"

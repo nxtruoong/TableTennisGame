@@ -11,6 +11,7 @@ enum Tier {
 }
 
 var side: TableSpec.CourtSide = TableSpec.CourtSide.PLAYER
+var stance: TableSpec.Stance = TableSpec.Stance.FOREHAND
 var position_xz: Vector2 = Vector2(0.18, 1.72)
 var velocity_xz: Vector2 = Vector2.ZERO
 var facing_yaw_rad: float = 0.0
@@ -34,6 +35,7 @@ var foot_plant_hop_y: float = 0.0
 func duplicate_state() -> PlayerFootworkState:
 	var copy: PlayerFootworkState = PlayerFootworkState.new()
 	copy.side = side
+	copy.stance = stance
 	copy.position_xz = position_xz
 	copy.velocity_xz = velocity_xz
 	copy.facing_yaw_rad = facing_yaw_rad

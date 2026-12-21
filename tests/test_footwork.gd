@@ -13,6 +13,7 @@ func run_all() -> void:
 	_run_case("footwork_dive_extends_reach_with_balance_and_recovery_lag", _test_dive_extends_reach_with_balance_and_recovery_lag)
 	_run_case("footwork_wrong_footing_and_overreach_trigger_off_balance_stumble", _test_wrong_footing_and_overreach_trigger_off_balance_stumble)
 	_run_case("footwork_split_step_burst_and_stamina_fatigue", _test_split_step_and_stamina)
+	_run_case("footwork_per_stance_strike_zones_and_push_dual_wing", _test_per_stance_strike_zones)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -98,9 +99,9 @@ func _test_sidestep_tilts_strike_zone_sweet_spot() -> bool:
 
 func _test_dive_extends_reach_with_balance_and_recovery_lag() -> bool:
 	var s: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
-	var desperate_ball: Vector3 = Vector3(s.position_xz.x + 1.48, 0.85, s.position_xz.y - 0.35)
+	var desperate_ball: Vector3 = Vector3(s.position_xz.x + 1.12, 0.85, s.position_xz.y - 0.42)
 	var normal_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, desperate_ball)
-	_assert_true(not normal_eval.reachable, "1.52 m wide ball must be out of normal standing reach")
+	_assert_true(not normal_eval.reachable, "1.12 m wide ball must be out of normal standing Forehand Strike Zone")
 
 	var inp: FootworkInput = FootworkInput.new()
 	inp.move_dir_xz = Vector2(1.0, 0.0)
@@ -112,9 +113,9 @@ func _test_dive_extends_reach_with_balance_and_recovery_lag() -> bool:
 	_assert_true(s.balance < 0.50, "Dive must incur heavy balance drop (bal=%.2f)" % s.balance)
 
 	var dive_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, desperate_ball)
-	_assert_true(dive_eval.reachable, "DIVE tier must extend reach to save wide 1.52 m ball")
+	_assert_true(dive_eval.reachable, "DIVE tier must expand ellipse 1.48x to save wide 1.12 m ball")
 	_assert_true(dive_eval.effective_balance < PlayerFootworkSim.OFF_BALANCE_THRESHOLD,
-		"Diving stretch contact must drop effective balance into off-balance pop-up territory")
+		"Diving stretch contact must drop effective balance into off-balance pop-up territory (eff=%.2f)" % dive_eval.effective_balance)
 
 	inp.trigger_dive = false
 	for _i: int in range(20):
@@ -140,11 +141,11 @@ func _test_wrong_footing_and_overreach_trigger_off_balance_stumble() -> bool:
 	_assert_true(s.balance < bal_before_cut - 0.12,
 		"Wrong-footing must drain balance (before=%.2f, after=%.2f)" % [bal_before_cut, s.balance])
 
-	var overreach_ball: Vector3 = Vector3(s.position_xz.x + 1.15, 0.88, s.position_xz.y - 0.20)
+	var overreach_ball: Vector3 = Vector3(s.position_xz.x + 0.87, 0.88, s.position_xz.y - 0.42)
 	var reach_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, overreach_ball)
 	_assert_true(reach_eval.reachable and reach_eval.stretch_balance_cost > 0.20,
-		"Over-reaching past comfort radius must apply stretch balance cost (cost=%.2f)" % reach_eval.stretch_balance_cost)
-	_assert_true(reach_eval.triggers_stumble, "Wrong-footed over-reach must trigger off-balance stumble")
+		"Over-reaching into outer rim of Strike Zone must apply stretch balance cost (reach=%s, cost=%.2f)" % [str(reach_eval.reachable), reach_eval.stretch_balance_cost])
+	_assert_true(reach_eval.triggers_stumble, "Wrong-footed outer-rim stretch must trigger off-balance stumble")
 
 	var post_contact: PlayerFootworkState = PlayerFootworkSim.apply_contact_result(s, reach_eval)
 	_assert_true(post_contact.tier == PlayerFootworkState.Tier.STUMBLE,
@@ -203,4 +204,48 @@ func _test_split_step_and_stamina() -> bool:
 		tired_bal_start = PlayerFootworkSim.step(tired_bal_start, idle_cmd, 1.0 / 60.0)
 	_assert_true(tired_bal_start.balance < fresh_bal_start.balance - 0.06,
 		"Low stamina must visibly slow balance recovery (tired=%.2f, fresh=%.2f)" % [tired_bal_start.balance, fresh_bal_start.balance])
+	return true
+
+
+func _test_per_stance_strike_zones() -> bool:
+	var s: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var ball_fh_wing: Vector3 = Vector3(s.position_xz.x + 0.50, 0.94, s.position_xz.y - 0.48)
+	var ball_bh_wing: Vector3 = Vector3(s.position_xz.x - 0.50, 0.94, s.position_xz.y - 0.48)
+	var ball_center: Vector3 = Vector3(s.position_xz.x + 0.02, 0.94, s.position_xz.y - 0.48)
+
+	s.stance = TableSpec.Stance.FOREHAND
+	var fh_right: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_fh_wing)
+	var fh_left: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_bh_wing)
+	var fh_mid: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_center)
+	_assert_true(fh_right.reachable and fh_right.in_sweet_spot and not fh_right.is_backhand,
+		"FOREHAND stance must capture right-wing ball in sweet spot as forehand")
+	_assert_true(not fh_left.reachable,
+		"FOREHAND stance must reject deep backhand-wing ball outside shifted ellipse")
+	_assert_true(fh_mid.reachable and not fh_mid.is_backhand,
+		"FOREHAND stance must cover small center overlap")
+
+	s.stance = TableSpec.Stance.BACKHAND
+	var bh_left: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_bh_wing)
+	var bh_right: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_fh_wing)
+	var bh_mid: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_center)
+	_assert_true(bh_left.reachable and bh_left.in_sweet_spot and bh_left.is_backhand,
+		"BACKHAND stance must capture left-wing ball in sweet spot as backhand")
+	_assert_true(not bh_right.reachable,
+		"BACKHAND stance must reject deep forehand-wing ball outside shifted ellipse")
+	_assert_true(bh_mid.reachable and bh_mid.is_backhand,
+		"BACKHAND stance must cover small center overlap as backhand")
+
+	s.stance = TableSpec.Stance.PUSH
+	var push_right: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_fh_wing)
+	var push_left: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_bh_wing)
+	var push_wide_right: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, Vector3(s.position_xz.x + 0.80, 0.94, s.position_xz.y - 0.52))
+	var push_wide_left: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, Vector3(s.position_xz.x - 0.80, 0.94, s.position_xz.y - 0.52))
+	_assert_true(push_right.reachable and not push_right.is_backhand,
+		"PUSH stance must reach right wing and auto-select forehand push")
+	_assert_true(push_left.reachable and push_left.is_backhand,
+		"PUSH stance must reach left wing and auto-select backhand push")
+	_assert_true(push_wide_right.reachable and push_wide_left.reachable,
+		"PUSH stance must project a wider dual-side Strike Zone covering both wide wings")
+	_assert_true(push_right.strike_zone_radius_xz.x > fh_right.strike_zone_radius_xz.x + 0.30,
+		"PUSH strike zone horizontal radius must be clearly wider than Forehand")
 	return true

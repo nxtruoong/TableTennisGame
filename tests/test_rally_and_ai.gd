@@ -241,8 +241,10 @@ func _test_full_ai_vs_ai_stress() -> bool:
 				break
 
 			var p_dec: Dictionary = AiOpponentSim.decide(p_fw, ball, rs.rally_hits, 0.88)
+			p_fw.stance = p_dec["desired_stance"] as TableSpec.Stance
 			p_fw = PlayerFootworkSim.step(p_fw, p_dec["footwork_input"], dt)
 			var o_dec: Dictionary = AiOpponentSim.decide(o_fw, ball, rs.rally_hits, 0.80)
+			o_fw.stance = o_dec["desired_stance"] as TableSpec.Stance
 			o_fw = PlayerFootworkSim.step(o_fw, o_dec["footwork_input"], dt)
 
 			if p_dec["should_strike"] and p_cd <= 0.0:
@@ -367,21 +369,79 @@ func _test_rally_stats() -> bool:
 
 func _test_stroke_gesture_solver() -> bool:
 	var vp: Vector2 = Vector2(1280.0, 720.0)
-	var up_fast: Dictionary = StrokeGestureSolver.solve_gesture(
-		TableSpec.ShotMode.DRIVE, 0.70, 0.0, Vector2(640.0, 500.0), Vector2(760.0, 320.0), vp, 0.20, 1.2
-	)
-	_assert_true(up_fast["mode"] == TableSpec.ShotMode.DRIVE and float(up_fast["topspin_input"]) > 0.85,
-		"Upward swipe must keep DRIVE and boost topspin")
-	_assert_true(float(up_fast["sidespin_input"]) > 0.45,
-		"Rightward swipe must inject right sidespin (got %.2f)" % float(up_fast["sidespin_input"]))
-	_assert_true(float(up_fast["stroke_speed"]) > 0.85,
-		"Fast swipe must boost stroke speed (got %.2f)" % float(up_fast["stroke_speed"]))
 
-	var down_chop: Dictionary = StrokeGestureSolver.solve_gesture(
-		TableSpec.ShotMode.DRIVE, 0.85, 0.0, Vector2(640.0, 360.0), Vector2(640.0, 480.0), vp, 0.12, 0.4
+	var chord_compound: Vector2 = StrokeGestureSolver.resolve_spin_chord(true, false, false, true, false)
+	var chord_cancel_v: Vector2 = StrokeGestureSolver.resolve_spin_chord(true, true, false, false, false)
+	var chord_cancel_h: Vector2 = StrokeGestureSolver.resolve_spin_chord(false, false, true, true, false)
+	var chord_flat: Vector2 = StrokeGestureSolver.resolve_spin_chord(false, false, false, false, true)
+	_assert_true(is_equal_approx(chord_compound.x, 1.0) and is_equal_approx(chord_compound.y, 1.0),
+		"MB5 + RMB chord must resolve to (+1.0 topspin, +1.0 right sidespin)")
+	_assert_true(is_equal_approx(chord_cancel_v.x, 0.0) and is_equal_approx(chord_cancel_h.y, 0.0),
+		"Opposing buttons on the same axis must cancel cleanly to 0.0")
+	_assert_true(chord_flat.is_equal_approx(Vector2.ZERO), "MMB Flat chord must resolve to zero spin")
+
+	var slow_attack: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.FOREHAND, true, false, false, true, false, Vector2(0.0, -90.0), 280.0, vp, 1.0
 	)
-	_assert_true(down_chop["mode"] == TableSpec.ShotMode.CHOP and float(down_chop["topspin_input"]) < -0.75,
-		"Downward swipe during LMB must convert DRIVE into heavy CHOP")
+	var med_attack: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.FOREHAND, true, false, false, true, false, Vector2(0.0, -90.0), 860.0, vp, 1.0
+	)
+	var fast_attack: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.FOREHAND, true, false, false, true, false, Vector2(0.0, -90.0), 1750.0, vp, 1.0
+	)
+	_assert_true(slow_attack["mode"] == TableSpec.ShotMode.DRIVE and float(slow_attack["topspin_input"]) > 0.9 and float(slow_attack["sidespin_input"]) > 0.9,
+		"MB5 + RMB upward swipe in Forehand must produce compound topspin+right-sidespin DRIVE")
+	_assert_true(String(slow_attack["speed_band"]) == "SLOW" and String(med_attack["speed_band"]) == "MED" and String(fast_attack["speed_band"]) == "FAST",
+		"Windowed px/sec velocity must separate SLOW / MED / FAST bands cleanly")
+	_assert_true(float(slow_attack["stroke_speed"]) < float(med_attack["stroke_speed"]) - 0.15 and float(med_attack["stroke_speed"]) < float(fast_attack["stroke_speed"]) - 0.15,
+		"SLOW < MED < FAST stroke speeds must increase distinctly (%.2f, %.2f, %.2f)" % [
+			float(slow_attack["stroke_speed"]), float(med_attack["stroke_speed"]), float(fast_attack["stroke_speed"])
+		])
+
+	var sens_low: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.FOREHAND, true, false, false, false, false, Vector2(0.0, -80.0), 860.0, vp, GameConfig.swipe_sensitivity_scale_for_level(1)
+	)
+	var sens_high: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.FOREHAND, true, false, false, false, false, Vector2(0.0, -80.0), 860.0, vp, GameConfig.swipe_sensitivity_scale_for_level(10)
+	)
+	_assert_true(float(sens_high["stroke_speed"]) > float(sens_low["stroke_speed"]) + 0.35,
+		"Higher swipe sensitivity must scale identical px/sec swipe into faster stroke_speed (low=%.2f, high=%.2f)" % [
+			float(sens_low["stroke_speed"]), float(sens_high["stroke_speed"])
+		])
+
+	var back_up_stripped: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.FOREHAND, false, true, false, false, false, Vector2(0.0, -100.0), 900.0, vp, 1.0
+	)
+	_assert_true(bool(back_up_stripped["stripped_forbidden_spin"]) and is_equal_approx(float(back_up_stripped["topspin_input"]), 0.0) and back_up_stripped["mode"] == TableSpec.ShotMode.FLAT_HIT,
+		"MB4 Backspin + upward Attack swipe must strip forbidden backspin into FLAT_HIT")
+
+	var top_down_stripped: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.BACKHAND, true, false, false, false, false, Vector2(0.0, 110.0), 900.0, vp, 1.0
+	)
+	_assert_true(bool(top_down_stripped["stripped_forbidden_spin"]) and is_equal_approx(float(top_down_stripped["topspin_input"]), 0.0) and top_down_stripped["mode"] == TableSpec.ShotMode.CHOP,
+		"MB5 Topspin + downward Chop swipe must strip forbidden topspin into flat CHOP")
+
+	var back_down_chop: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.BACKHAND, false, true, true, false, false, Vector2(0.0, 110.0), 900.0, vp, 1.0
+	)
+	_assert_true(not bool(back_down_chop["stripped_forbidden_spin"]) and back_down_chop["mode"] == TableSpec.ShotMode.CHOP and float(back_down_chop["topspin_input"]) <= -0.95 and float(back_down_chop["sidespin_input"]) <= -0.95,
+		"MB4 + LMB downward swipe must produce heavy backspin + left-sidespin CHOP")
+
+	var push_top_stripped: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.PUSH, true, false, false, false, false, Vector2(0.0, -40.0), 300.0, vp, 1.0
+	)
+	var push_back_long: Dictionary = StrokeGestureSolver.solve_stance_gesture(
+		TableSpec.Stance.PUSH, false, true, false, false, false, Vector2(0.0, -140.0), 1200.0, vp, 1.0
+	)
+	_assert_true(push_top_stripped["mode"] == TableSpec.ShotMode.PUSH and bool(push_top_stripped["stripped_forbidden_spin"]) and is_equal_approx(float(push_top_stripped["topspin_input"]), 0.0),
+		"MB5 Topspin in PUSH stance must strip topspin into Flat Push")
+	_assert_true(push_back_long["mode"] == TableSpec.ShotMode.PUSH and float(push_back_long["topspin_input"]) <= -0.85 and float(push_back_long["stroke_distance"]) > float(push_top_stripped["stroke_distance"]) + 0.35,
+		"Fast longer backspin Push must produce heavy backspin and deeper stroke_distance than short slow Push")
+
+	var err_apex: float = StrokeGestureSolver.compute_timing_error(1.20, 1.84, TableSpec.CourtSide.PLAYER, 0.0)
+	var err_rising: float = StrokeGestureSolver.compute_timing_error(1.20, 1.84, TableSpec.CourtSide.PLAYER, 2.2)
+	_assert_true(absf(err_rising) > absf(err_apex) + 0.02,
+		"Rising ball velocity must amplify timing error (apex=%.3f, rising=%.3f)" % [err_apex, err_rising])
 	return true
 
 

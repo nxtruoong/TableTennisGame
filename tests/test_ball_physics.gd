@@ -30,6 +30,7 @@ func run_all() -> void:
 	_run_case("rubber_profiles_differentiate_spin_speed_and_spin_reversal", _test_rubber_profiles)
 	_run_case("around_the_net_sidespin_hook_is_legal", _test_around_the_net_sidespin_hook)
 	_run_case("contact_phase_on_the_rise_apex_and_below_table_physics", _test_contact_phase_physics)
+	_run_case("early_rise_timing_window_is_sharply_stricter_than_apex", _test_early_rise_strict_timing_window)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -895,4 +896,70 @@ func _test_contact_phase_physics() -> bool:
 		"Below-table under-loop must lift with higher net safety clearance (low=%.3f, rise=%.3f)" % [low_res.net_clearance, rise_res.net_clearance])
 	_assert_true(rise_res.post_bounce_forward_kick > 0.35,
 		"Heavy topspin drive must report positive pre-bounce-relative forward kick (got %+.2f)" % rise_res.post_bounce_forward_kick)
+	return true
+
+
+func _test_early_rise_strict_timing_window() -> bool:
+	var cfg: GameConfig = GameConfig.new()
+	var apex_req: ShotRequest = ShotRequest.new()
+	apex_req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.24, 1.12)
+	apex_req.target_xz = Vector2(0.0, -1.00)
+	apex_req.incoming_velocity = Vector3(0.0, 0.05, 8.5)
+	apex_req.mode = TableSpec.ShotMode.DRIVE
+	apex_req.topspin_input = 0.85
+	apex_req.stroke_speed = 0.80
+	apex_req.in_sweet_spot = true
+	apex_req.timing_window_scale = cfg.timing_window_scale()
+	apex_req.early_rise_timing_mult = cfg.early_rise_timing_mult()
+	apex_req.timing_error = -0.105
+
+	var rise_early_req: ShotRequest = ShotRequest.new()
+	rise_early_req.contact_position = apex_req.contact_position
+	rise_early_req.target_xz = apex_req.target_xz
+	rise_early_req.incoming_velocity = Vector3(0.0, 1.45, 8.5)
+	rise_early_req.mode = apex_req.mode
+	rise_early_req.topspin_input = apex_req.topspin_input
+	rise_early_req.stroke_speed = apex_req.stroke_speed
+	rise_early_req.in_sweet_spot = true
+	rise_early_req.timing_window_scale = cfg.timing_window_scale()
+	rise_early_req.early_rise_timing_mult = cfg.early_rise_timing_mult()
+	rise_early_req.timing_error = -0.105
+
+	var rise_clean_req: ShotRequest = ShotRequest.new()
+	rise_clean_req.contact_position = apex_req.contact_position
+	rise_clean_req.target_xz = apex_req.target_xz
+	rise_clean_req.incoming_velocity = Vector3(0.0, 1.45, 8.5)
+	rise_clean_req.mode = apex_req.mode
+	rise_clean_req.topspin_input = apex_req.topspin_input
+	rise_clean_req.stroke_speed = apex_req.stroke_speed
+	rise_clean_req.in_sweet_spot = true
+	rise_clean_req.timing_window_scale = cfg.timing_window_scale()
+	rise_clean_req.early_rise_timing_mult = cfg.early_rise_timing_mult()
+	rise_clean_req.timing_error = -0.068
+
+	var rise_exact_req: ShotRequest = ShotRequest.new()
+	rise_exact_req.contact_position = apex_req.contact_position
+	rise_exact_req.target_xz = apex_req.target_xz
+	rise_exact_req.incoming_velocity = Vector3(0.0, 1.45, 8.5)
+	rise_exact_req.mode = apex_req.mode
+	rise_exact_req.topspin_input = apex_req.topspin_input
+	rise_exact_req.stroke_speed = apex_req.stroke_speed
+	rise_exact_req.in_sweet_spot = true
+	rise_exact_req.timing_window_scale = cfg.timing_window_scale()
+	rise_exact_req.early_rise_timing_mult = cfg.early_rise_timing_mult()
+	rise_exact_req.timing_error = -0.02
+
+	var apex_res: ShotResult = ShotSolver.solve(apex_req)
+	var rise_early_res: ShotResult = ShotSolver.solve(rise_early_req)
+	var rise_clean_res: ShotResult = ShotSolver.solve(rise_clean_req)
+	var rise_exact_res: ShotResult = ShotSolver.solve(rise_exact_req)
+
+	_assert_true(apex_res.quality == TableSpec.ShotQuality.SWEET_SPOT,
+		"Moderate timing error (-0.105) at AT_APEX should still score SWEET_SPOT, got %s" % TableSpec.ShotQuality.keys()[apex_res.quality])
+	_assert_true(rise_early_res.quality == TableSpec.ShotQuality.EARLY,
+		"Same -0.105 timing error ON_THE_RISE must degrade to EARLY, got %s" % TableSpec.ShotQuality.keys()[rise_early_res.quality])
+	_assert_true(rise_clean_res.quality == TableSpec.ShotQuality.CLEAN,
+		"Tighter -0.068 error ON_THE_RISE should degrade from SWEET_SPOT to CLEAN, got %s" % TableSpec.ShotQuality.keys()[rise_clean_res.quality])
+	_assert_true(rise_exact_res.quality == TableSpec.ShotQuality.SWEET_SPOT,
+		"Precise -0.02 timing ON_THE_RISE must still reward SWEET_SPOT, got %s" % TableSpec.ShotQuality.keys()[rise_exact_res.quality])
 	return true

@@ -54,6 +54,12 @@ enum ShotMode {
 	FLAT_HIT,
 }
 
+enum Stance {
+	FOREHAND,
+	BACKHAND,
+	PUSH,
+}
+
 enum ShotQuality {
 	SWEET_SPOT,
 	CLEAN,

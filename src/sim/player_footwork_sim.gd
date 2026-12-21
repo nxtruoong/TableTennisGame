@@ -227,6 +227,50 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 	return next
 
 
+static func stance_zone_profile(
+	stance: TableSpec.Stance,
+	is_dive: bool,
+	sidestep_tilted: bool,
+	sidestep_tilt_dir: float
+) -> Dictionary:
+	var zone_center_local: Vector2 = Vector2(0.34, 0.42)
+	var zone_radii_xz: Vector2 = Vector2(0.56, 0.72)
+	var sweet_center_local: Vector2 = Vector2(0.36, 0.50)
+	var sweet_radii_xz: Vector2 = Vector2(0.28, 0.28)
+
+	match stance:
+		TableSpec.Stance.BACKHAND:
+			zone_center_local = Vector2(-0.30, 0.44)
+			zone_radii_xz = Vector2(0.54, 0.70)
+			sweet_center_local = Vector2(-0.30, 0.50)
+			sweet_radii_xz = Vector2(0.26, 0.26)
+			if sidestep_tilted:
+				sweet_radii_xz = Vector2(0.38, 0.34)
+				sweet_center_local.x += sidestep_tilt_dir * 0.16
+		TableSpec.Stance.PUSH:
+			zone_center_local = Vector2(0.0, 0.52)
+			zone_radii_xz = Vector2(0.96, 0.76)
+			sweet_center_local = Vector2(0.0, 0.54)
+			sweet_radii_xz = Vector2(0.54, 0.30)
+			if sidestep_tilted:
+				sweet_radii_xz = Vector2(0.66, 0.36)
+				sweet_center_local.x += sidestep_tilt_dir * 0.14
+		_:
+			if sidestep_tilted:
+				sweet_radii_xz = Vector2(0.40, 0.36)
+				sweet_center_local.x += sidestep_tilt_dir * 0.16
+
+	if is_dive:
+		zone_radii_xz *= 1.48
+
+	return {
+		"zone_center_local": zone_center_local,
+		"zone_radii_xz": zone_radii_xz,
+		"sweet_center_local": sweet_center_local,
+		"sweet_radii_xz": sweet_radii_xz,
+	}
+
+
 static func evaluate_contact(state: PlayerFootworkState, ball_pos: Vector3) -> StrikeReachEval:
 	var eval: StrikeReachEval = StrikeReachEval.new()
 	var fwd_z: float = -1.0 if state.side == TableSpec.CourtSide.PLAYER else 1.0
@@ -235,40 +279,64 @@ static func evaluate_contact(state: PlayerFootworkState, ball_pos: Vector3) -> S
 	var ball_xz: Vector2 = Vector2(ball_pos.x, ball_pos.z)
 	var delta_world: Vector2 = ball_xz - state.position_xz
 	var local_x: float = delta_world.x * right_x
-	var local_fwd: float = delta_world.y * fwd_z
+	var is_dive: bool = state.tier == PlayerFootworkState.Tier.DIVE
 
-	eval.is_backhand = local_x < -0.06
+	eval.stance = state.stance
 	eval.sidestep_tilted = state.sidestep_tilt_timer > 0.0
+	match state.stance:
+		TableSpec.Stance.FOREHAND:
+			eval.is_backhand = false
+		TableSpec.Stance.BACKHAND:
+			eval.is_backhand = true
+		TableSpec.Stance.PUSH:
+			eval.is_backhand = local_x < -0.04
 
-	var zone_local: Vector2 = Vector2(0.10, 0.46)
+	var profile: Dictionary = stance_zone_profile(state.stance, is_dive, eval.sidestep_tilted, state.sidestep_tilt_dir)
+	var zone_local: Vector2 = profile["zone_center_local"] as Vector2
+	var zone_radii: Vector2 = profile["zone_radii_xz"] as Vector2
+	var sweet_local: Vector2 = profile["sweet_center_local"] as Vector2
+	var sweet_radii: Vector2 = profile["sweet_radii_xz"] as Vector2
+
 	eval.strike_zone_center_xz = state.position_xz + Vector2(zone_local.x * right_x, zone_local.y * fwd_z)
-
-	var sweet_local_x: float = 0.24 if not eval.is_backhand else -0.22
-	if eval.sidestep_tilted:
-		sweet_local_x += state.sidestep_tilt_dir * 0.20
-	var sweet_local: Vector2 = Vector2(sweet_local_x, 0.50)
+	eval.strike_zone_radius_xz = zone_radii
 	eval.sweet_spot_center_xz = state.position_xz + Vector2(sweet_local.x * right_x, sweet_local.y * fwd_z)
+	eval.sweet_spot_radius_xz = sweet_radii
 
-	var sweet_radius: float = TILTED_SWEET_SPOT_RADIUS if eval.sidestep_tilted else BASE_SWEET_SPOT_RADIUS
-	var dist_to_sweet: float = ball_xz.distance_to(eval.sweet_spot_center_xz)
-	var dist_from_center: float = delta_world.length()
+	var zone_delta: Vector2 = ball_xz - eval.strike_zone_center_xz
+	var norm_zone_dist: float = Vector2(
+		zone_delta.x / maxf(zone_radii.x, 0.01),
+		zone_delta.y / maxf(zone_radii.y, 0.01)
+	).length()
+	var sweet_delta: Vector2 = ball_xz - eval.sweet_spot_center_xz
+	var norm_sweet_dist: float = Vector2(
+		sweet_delta.x / maxf(sweet_radii.x, 0.01),
+		sweet_delta.y / maxf(sweet_radii.y, 0.01)
+	).length()
 
-	eval.reach_distance = dist_from_center
+	eval.reach_distance = delta_world.length()
 	eval.comfort_radius = COMFORT_REACH_RADIUS
-	eval.max_reach_radius = MAX_DIVE_REACH_RADIUS if state.tier == PlayerFootworkState.Tier.DIVE else MAX_NORMAL_REACH_RADIUS
+	eval.max_reach_radius = MAX_DIVE_REACH_RADIUS if is_dive else MAX_NORMAL_REACH_RADIUS
 
 	var height_ok: bool = ball_pos.y >= 0.35 and ball_pos.y <= 1.95
-	eval.reachable = height_ok and dist_from_center <= eval.max_reach_radius and local_fwd >= -0.25
-	eval.in_sweet_spot = eval.reachable and dist_to_sweet <= sweet_radius and state.balance >= 0.55 and state.tier != PlayerFootworkState.Tier.STUMBLE
+	eval.reachable = height_ok and norm_zone_dist <= 1.0
+	eval.in_sweet_spot = (
+		eval.reachable
+		and norm_sweet_dist <= 1.0
+		and state.balance >= 0.55
+		and state.tier != PlayerFootworkState.Tier.STUMBLE
+	)
 
-	if dist_from_center > COMFORT_REACH_RADIUS:
-		var reach_span: float = maxf(eval.max_reach_radius - COMFORT_REACH_RADIUS, 0.20)
-		var over: float = clampf((dist_from_center - COMFORT_REACH_RADIUS) / reach_span, 0.0, 1.0)
+	var rim_cost: float = 0.0
+	if norm_zone_dist > 0.78:
+		var over: float = clampf((norm_zone_dist - 0.78) / 0.22, 0.0, 1.0)
 		var wf_extra: float = 0.14 if state.wrong_footed_timer > 0.0 else 0.0
 		var fatigue_extra: float = 0.09 if state.stamina < LOW_STAMINA_THRESHOLD else 0.0
-		eval.stretch_balance_cost = over * 0.48 + wf_extra + fatigue_extra
-	else:
-		eval.stretch_balance_cost = 0.0
+		rim_cost = over * 0.48 + wf_extra + fatigue_extra
+	var dive_cost: float = 0.0
+	if is_dive and norm_zone_dist > 0.50:
+		var dive_over: float = clampf((norm_zone_dist - 0.50) / 0.50, 0.0, 1.0)
+		dive_cost = dive_over * 0.26
+	eval.stretch_balance_cost = maxf(rim_cost, dive_cost)
 
 	eval.effective_balance = clampf(state.balance - eval.stretch_balance_cost, 0.05, 1.0)
 	eval.triggers_stumble = eval.effective_balance < OFF_BALANCE_THRESHOLD
