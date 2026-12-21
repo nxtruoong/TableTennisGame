@@ -1,5 +1,7 @@
 import bmesh
 import bpy
+import glob
+import json
 import math
 import mathutils
 import os
@@ -10,10 +12,15 @@ HUMAN_GLB = os.path.join(REPO_ROOT, "simple_male_humanoid_body_-_by_jeanx.glb")
 RACKET_GLB = os.path.join(REPO_ROOT, "joola_rosskopf_table_tennis_racket_free.glb")
 OUT_GLB = os.path.join(REPO_ROOT, "assets", "characters", "player_rigged.glb")
 OUT_BLEND = os.path.join(REPO_ROOT, "tools", "blender", "player_rigged.blend")
+DEFAULT_MOCAP_DIR = os.path.join(REPO_ROOT, "assets", "mocap_clips")
+
 PREVIEW_DIR = None
+MOCAP_DIR = DEFAULT_MOCAP_DIR
 for i, arg in enumerate(sys.argv):
     if arg == "--preview-dir" and i + 1 < len(sys.argv):
         PREVIEW_DIR = sys.argv[i + 1]
+    elif arg == "--mocap-dir" and i + 1 < len(sys.argv):
+        MOCAP_DIR = sys.argv[i + 1]
 
 RACKET_TARGET_LENGTH = 0.255
 FPS = 30
@@ -50,7 +57,6 @@ def import_and_clean_human():
     human.name = "PlayerBody"
     bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
 
-    # Weld split seam vertices on shoulders/hips/wrists/ankles so limbs never tear during deformation.
     bm = bmesh.new()
     bm.from_mesh(human.data)
     before_v = len(bm.verts)
@@ -59,8 +65,7 @@ def import_and_clean_human():
     bm.to_mesh(human.data)
     bm.free()
     human.data.update()
-    after_v = len(human.data.vertices)
-    print(f"WELDED HUMAN SEAMS: {before_v} -> {after_v} verts")
+    print(f"WELDED HUMAN SEAMS: {before_v} -> {len(human.data.vertices)} verts")
 
     zs = [v.co.z for v in human.data.vertices]
     z_min = min(zs)
@@ -77,7 +82,7 @@ def import_and_clean_human():
             bsdf = mat.node_tree.nodes.get("Principled BSDF")
             if bsdf:
                 bsdf.inputs["Base Color"].default_value = (0.76, 0.78, 0.82, 1.0)
-                bsdf.inputs["Roughness"].default_value = 0.58
+                bsdf.inputs["Roughness"].default_value = 0.56
 
     return human
 
@@ -116,9 +121,10 @@ def import_and_normalize_racket():
     raw_height = max(zs) - min(zs)
     scale_factor = RACKET_TARGET_LENGTH / raw_height
 
+    # Origin sits in the middle of the flared handle (~22% up from handle butt, right in the shakehand palm crease).
     cx = 0.5 * (min(xs) + max(xs))
     cy = 0.5 * (min(ys) + max(ys))
-    grip_z = min(zs) + raw_height * 0.20
+    grip_z = min(zs) + raw_height * 0.22
 
     for v in racket.data.vertices:
         v.co.x = (v.co.x - cx) * scale_factor
@@ -126,12 +132,11 @@ def import_and_normalize_racket():
         v.co.z = (v.co.z - grip_z) * scale_factor
     racket.data.update()
 
-    # Map normalized racket (+Z = tip, -Y = RED forehand face, +X = blade width)
-    # onto RacketTilt bone local frame (+Y = tip, +Z = RED forehand face, +X = blade width).
+    # Map normalized racket (+Z = blade tip, -Y = RED forehand face, +X = blade width)
+    # onto RacketTilt bone local space (+Y = blade tip, +Z = RED forehand face, +X = blade width).
     rot_m = mathutils.Matrix.Rotation(d2r(-90.0), 4, "X")
     for v in racket.data.vertices:
         v.co = rot_m @ v.co
-        v.co.z += 0.012
     racket.data.update()
     return racket
 
@@ -176,21 +181,48 @@ def build_armature():
         add_bone(f"Foot.{side}", (sx * 0.068, 0.058, 0.115 + z_off), (sx * 0.072, -0.080, 0.028 + z_off), parent=f"Shin.{side}", connect=True, roll_axis=(0, 0, 1))
         add_bone(f"Toe.{side}", (sx * 0.072, -0.080, 0.028 + z_off), (sx * 0.072, -0.155, 0.020 + z_off), parent=f"Foot.{side}", connect=True, roll_axis=(0, 0, 1))
 
+    # Bilateral arms with split UpperArmTwist and ForearmTwist bones so pronation/supination twists smoothly without sleeve pinching.
     for side, sx in [("R", -1.0), ("L", 1.0)]:
-        add_bone(f"Clavicle.{side}", (sx * 0.035, 0.030, 1.415 + z_off), (sx * 0.185, 0.048, 1.430 + z_off), parent="Chest", roll_axis=(0, -1, 0))
-        add_bone(f"UpperArm.{side}", (sx * 0.185, 0.048, 1.430 + z_off), (sx * 0.312, 0.018, 1.190 + z_off), parent=f"Clavicle.{side}", connect=True, roll_axis=(0, -1, 0))
-        add_bone(f"Forearm.{side}", (sx * 0.312, 0.018, 1.190 + z_off), (sx * 0.405, -0.058, 0.990 + z_off), parent=f"UpperArm.{side}", connect=True, roll_axis=(0, -1, 0))
-        add_bone(f"Hand.{side}", (sx * 0.405, -0.058, 0.990 + z_off), (sx * 0.442, -0.085, 0.900 + z_off), parent=f"Forearm.{side}", connect=True, roll_axis=(-sx, 0, 0))
-        if side == "R":
-            add_bone("IndexFinger.R", (-0.436, -0.128, 0.905 + z_off), (-0.445, -0.146, 0.815 + z_off), parent="Hand.R", connect=False, roll_axis=(1, 0, 0))
-            add_bone("Fingers.R", (-0.445, -0.068, 0.896 + z_off), (-0.450, -0.055, 0.805 + z_off), parent="Hand.R", connect=False, roll_axis=(1, 0, 0))
-        else:
-            add_bone("Fingers.L", (0.442, -0.085, 0.900 + z_off), (0.448, -0.088, 0.805 + z_off), parent="Hand.L", connect=True, roll_axis=(-1, 0, 0))
-        add_bone(f"Thumb.{side}", (sx * 0.415, -0.105, 0.955 + z_off), (sx * 0.402, -0.178, 0.918 + z_off), parent=f"Hand.{side}", connect=False, roll_axis=(-sx, 0, 0))
+        sh = vec((sx * 0.185, 0.048, 1.430 + z_off))
+        el = vec((sx * 0.312, 0.018, 1.190 + z_off))
+        wr = vec((sx * 0.405, -0.058, 0.990 + z_off))
+        ua_mid = sh.lerp(el, 0.50)
+        fa_mid = el.lerp(wr, 0.50)
 
-    # RacketGrip sits directly inside the right palm crease; handle runs through palm and blade extends forward-down along thumb/index web.
-    grip_head = vec((-0.412, -0.094, 0.906 + z_off))
-    grip_dir = vec((0.06, -0.92, -0.38)).normalized()
+        add_bone(f"Clavicle.{side}", (sx * 0.035, 0.030, 1.415 + z_off), sh, parent="Chest", roll_axis=(0, -1, 0))
+        add_bone(f"UpperArm.{side}", sh, ua_mid, parent=f"Clavicle.{side}", connect=True, roll_axis=(0, -1, 0))
+        add_bone(f"UpperArmTwist.{side}", ua_mid, el, parent=f"UpperArm.{side}", connect=True, roll_axis=(0, -1, 0))
+        add_bone(f"Forearm.{side}", el, fa_mid, parent=f"UpperArmTwist.{side}", connect=True, roll_axis=(0, -1, 0))
+        add_bone(f"ForearmTwist.{side}", fa_mid, wr, parent=f"Forearm.{side}", connect=True, roll_axis=(0, -1, 0))
+        add_bone(f"Hand.{side}", wr, (sx * 0.440, -0.090, 0.912 + z_off), parent=f"ForearmTwist.{side}", connect=True, roll_axis=(-sx, 0, 0))
+
+        if side == "R":
+            # Exact 3-phalanx articulated right fingers measured from simple_male_humanoid_body_-_by_jeanx.glb!
+            # Palm inward normal is +X, so roll_axis=(1, 0, 0) puts local +Z into palm (positive local X rotation curls fingers inward!).
+            add_bone("Thumb1.R", (-0.414, -0.116, 0.964), (-0.398, -0.149, 0.946), parent="Hand.R", connect=False, roll_axis=(1, 0, 0))
+            add_bone("Thumb2.R", (-0.398, -0.149, 0.946), (-0.386, -0.178, 0.930), parent="Thumb1.R", connect=True, roll_axis=(1, 0, 0))
+
+            finger_chains = [
+                ("Index", (-0.440, -0.132, 0.916), (-0.445, -0.144, 0.875), (-0.448, -0.150, 0.850), (-0.449, -0.154, 0.832)),
+                ("Middle", (-0.445, -0.106, 0.908), (-0.448, -0.111, 0.862), (-0.449, -0.112, 0.834), (-0.449, -0.113, 0.812)),
+                ("Ring", (-0.445, -0.077, 0.906), (-0.444, -0.080, 0.862), (-0.444, -0.080, 0.834), (-0.443, -0.080, 0.813)),
+                ("Pinky", (-0.443, -0.044, 0.908), (-0.443, -0.039, 0.872), (-0.443, -0.036, 0.848), (-0.443, -0.033, 0.831)),
+            ]
+            for fname, p0, p1, p2, p3 in finger_chains:
+                add_bone(f"{fname}1.R", p0, p1, parent="Hand.R", connect=False, roll_axis=(1, 0, 0))
+                add_bone(f"{fname}2.R", p1, p2, parent=f"{fname}1.R", connect=True, roll_axis=(1, 0, 0))
+                add_bone(f"{fname}3.R", p2, p3, parent=f"{fname}2.R", connect=True, roll_axis=(1, 0, 0))
+        else:
+            add_bone("Fingers.L", (0.440, -0.090, 0.912 + z_off), (0.448, -0.090, 0.812 + z_off), parent="Hand.L", connect=True, roll_axis=(-1, 0, 0))
+            add_bone("Thumb.L", (0.414, -0.116, 0.964), (0.386, -0.178, 0.930), parent="Hand.L", connect=False, roll_axis=(-1, 0, 0))
+
+    # TRUE SHAKEHAND GRIP SOCKET (rigidly locked in Hand.R palm crease):
+    # - Handle sits diagonally inside the palm crease against inner palm (X = -0.402).
+    # - Blade extends out through the thumb/index V-web along the natural hand/forearm line (-Y, -Z),
+    #   so when the elbow bends 90 deg forward, the blade points straight along the forearm!
+    # - RED forehand face points +X (palm/thumb side); BLACK backhand face points -X (back-of-hand/index side).
+    grip_head = vec((-0.406, -0.092, 0.910))
+    grip_dir = vec((-0.04, -0.58, -0.81)).normalized()
     add_bone("RacketGrip", grip_head, grip_head + grip_dir * 0.08, parent="Hand.R", connect=False, deform=False, roll_axis=(1, 0, 0))
     add_bone("RacketTilt", grip_head, grip_head + grip_dir * 0.14, parent="RacketGrip", connect=False, deform=False, roll_axis=(1, 0, 0))
 
@@ -220,7 +252,7 @@ def skin_human_to_armature(human, arm_obj):
     human.select_set(True)
     bpy.context.view_layer.objects.active = human
     bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
-    bpy.ops.object.vertex_group_smooth(group_select_mode="ALL", factor=0.45, repeat=2, expand=0.0)
+    bpy.ops.object.vertex_group_smooth(group_select_mode="ALL", factor=0.35, repeat=1, expand=0.0)
     bpy.ops.object.mode_set(mode="OBJECT")
     bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=4)
     bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
@@ -237,11 +269,11 @@ def attach_racket_to_rig(racket, arm_obj):
     bpy.context.view_layer.objects.active = arm_obj
     arm_obj.data.bones.active = bone
     bpy.ops.object.parent_set(type="BONE", keep_transform=True)
-    print("RACKET ATTACHED TO BONE: RacketTilt")
+    print("RACKET ATTACHED TO BONE: RacketTilt (locked shakehand grip)")
 
 
 # ---------------------------------------------------------------------------
-# World-Space Anatomical Pose & 2-Bone Analytical IK Solver
+# World-Space Pose, 2-Bone Analytical IK, Twist Distribution & Shakehand Lock
 # ---------------------------------------------------------------------------
 
 def basis_from_y_and_z(y_axis, z_hint):
@@ -253,13 +285,11 @@ def basis_from_y_and_z(y_axis, z_hint):
     z = z_proj.normalized()
     x = y.cross(z).normalized()
     z = x.cross(y).normalized()
-    m = mathutils.Matrix((
-        (x.x, y.x, z.x, 0.0),
-        (x.y, y.y, z.y, 0.0),
-        (x.z, y.z, z.z, 0.0),
-        (0.0, 0.0, 0.0, 1.0),
+    return mathutils.Matrix((
+        (x.x, y.x, z.x),
+        (x.y, y.y, z.y),
+        (x.z, y.z, z.z),
     ))
-    return m
 
 
 def set_pose_bone_world_basis(arm_obj, pb, target_rot_3x3):
@@ -279,27 +309,25 @@ def set_pose_bone_world_basis(arm_obj, pb, target_rot_3x3):
 
 def aim_bone_world(arm_obj, bone_name, target_y_dir, target_z_hint):
     pb = arm_obj.pose.bones[bone_name]
-    rot = basis_from_y_and_z(target_y_dir, target_z_hint).to_3x3()
-    set_pose_bone_world_basis(arm_obj, pb, rot)
+    set_pose_bone_world_basis(arm_obj, pb, basis_from_y_and_z(target_y_dir, target_z_hint))
 
 
-def solve_two_bone_ik(arm_obj, upper_name, lower_name, target_pos, pole_pos, lower_z_override=None):
+def solve_arm_ik_with_twist(arm_obj, side, target_pos, pole_pos, wrist_palm_normal=None):
     bpy.context.view_layer.update()
-    upper_pb = arm_obj.pose.bones[upper_name]
-    lower_pb = arm_obj.pose.bones[lower_name]
+    ua_pb = arm_obj.pose.bones[f"UpperArm.{side}"]
+    uat_pb = arm_obj.pose.bones[f"UpperArmTwist.{side}"]
+    fa_pb = arm_obj.pose.bones[f"Forearm.{side}"]
+    fat_pb = arm_obj.pose.bones[f"ForearmTwist.{side}"]
 
-    root = upper_pb.head.copy()
-    l1 = upper_pb.bone.length
-    l2 = lower_pb.bone.length
+    root = ua_pb.head.copy()
+    l1 = ua_pb.bone.length + uat_pb.bone.length
+    l2 = fa_pb.bone.length + fat_pb.bone.length
 
     to_target = target_pos - root
     dist = to_target.length
-    min_d = abs(l1 - l2) + 0.015
-    max_d = (l1 + l2) - 0.008
-    d = max(min_d, min(max_d, dist))
+    d = max(abs(l1 - l2) + 0.015, min((l1 + l2) - 0.008, dist))
     dir_t = to_target.normalized() if dist > 1e-5 else vec((0, -1, 0))
 
-    # Plane normal determined by pole point
     to_pole = pole_pos - root
     bend_dir = to_pole - dir_t * to_pole.dot(dir_t)
     if bend_dir.length < 1e-5:
@@ -314,8 +342,97 @@ def solve_two_bone_ik(arm_obj, upper_name, lower_name, target_pos, pole_pos, low
     upper_dir = (mid - root).normalized()
     lower_dir = (end - mid).normalized()
 
-    aim_bone_world(arm_obj, upper_name, upper_dir, bend_dir)
-    aim_bone_world(arm_obj, lower_name, lower_dir, lower_z_override if lower_z_override is not None else bend_dir)
+    aim_bone_world(arm_obj, f"UpperArm.{side}", upper_dir, bend_dir)
+    aim_bone_world(arm_obj, f"UpperArmTwist.{side}", upper_dir, bend_dir)
+    aim_bone_world(arm_obj, f"Forearm.{side}", lower_dir, bend_dir)
+
+    # Distribute 55% of forearm pronation/supination twist onto ForearmTwist so the sleeve rotates smoothly with Hand.
+    if wrist_palm_normal is not None:
+        base_z = (bend_dir - lower_dir * bend_dir.dot(lower_dir))
+        base_z = base_z.normalized() if base_z.length > 1e-5 else vec((0, -1, 0))
+        target_z = (wrist_palm_normal - lower_dir * wrist_palm_normal.dot(lower_dir))
+        if target_z.length > 1e-5:
+            target_z.normalize()
+            mid_z = base_z.lerp(target_z, 0.55)
+            if mid_z.length > 1e-5:
+                aim_bone_world(arm_obj, f"ForearmTwist.{side}", lower_dir, mid_z.normalized())
+                return
+    aim_bone_world(arm_obj, f"ForearmTwist.{side}", lower_dir, bend_dir)
+
+
+def solve_leg_ik(arm_obj, side, target_pos, pole_pos):
+    bpy.context.view_layer.update()
+    upper_pb = arm_obj.pose.bones[f"Thigh.{side}"]
+    lower_pb = arm_obj.pose.bones[f"Shin.{side}"]
+
+    root = upper_pb.head.copy()
+    l1 = upper_pb.bone.length
+    l2 = lower_pb.bone.length
+
+    to_target = target_pos - root
+    dist = to_target.length
+    d = max(abs(l1 - l2) + 0.015, min((l1 + l2) - 0.008, dist))
+    dir_t = to_target.normalized() if dist > 1e-5 else vec((0, 0, -1))
+
+    to_pole = pole_pos - root
+    bend_dir = to_pole - dir_t * to_pole.dot(dir_t)
+    if bend_dir.length < 1e-5:
+        bend_dir = vec((0, -1, 0)) - dir_t * vec((0, -1, 0)).dot(dir_t)
+    bend_dir.normalize()
+
+    cos_a = max(-1.0, min(1.0, (l1 * l1 + d * d - l2 * l2) / (2.0 * l1 * d)))
+    sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+    mid = root + dir_t * (l1 * cos_a) + bend_dir * (l1 * sin_a)
+    end = root + dir_t * d
+
+    aim_bone_world(arm_obj, f"Thigh.{side}", (mid - root).normalized(), bend_dir)
+    aim_bone_world(arm_obj, f"Shin.{side}", (end - mid).normalized(), bend_dir)
+
+
+def apply_true_shakehand_fingers(arm_obj):
+    # Keep RacketGrip rigidly locked to Hand.R (identity) so fingers always stay physically clamped around handle.
+    grip_pb = arm_obj.pose.bones["RacketGrip"]
+    grip_pb.rotation_mode = "QUATERNION"
+    grip_pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+
+    # Locked 3-phalanx shakehand grip around Joola handle:
+    # - Middle, Ring, Pinky wrap tightly underneath the flared wood handle.
+    # - Index finger lies flat along the lower edge of the BLACK backhand rubber.
+    finger_curls = {
+        "Middle1.R": (72.0, 0.0, -4.0),
+        "Middle2.R": (84.0, 0.0, 0.0),
+        "Middle3.R": (52.0, 0.0, 0.0),
+        "Ring1.R": (76.0, 0.0, -2.0),
+        "Ring2.R": (86.0, 0.0, 0.0),
+        "Ring3.R": (54.0, 0.0, 0.0),
+        "Pinky1.R": (78.0, 0.0, 2.0),
+        "Pinky2.R": (84.0, 0.0, 0.0),
+        "Pinky3.R": (50.0, 0.0, 0.0),
+        "Index1.R": (-4.0, -10.0, 14.0),
+        "Index2.R": (10.0, 0.0, 4.0),
+        "Index3.R": (8.0, 0.0, 0.0),
+    }
+    for bname, (rx, ry, rz) in finger_curls.items():
+        pb = arm_obj.pose.bones[bname]
+        pb.rotation_mode = "QUATERNION"
+        pb.rotation_quaternion = mathutils.Euler((d2r(rx), d2r(ry), d2r(rz)), "XYZ").to_quaternion()
+
+    # Aim Thumb1.R and Thumb2.R geometrically in RacketGrip space so the thumb rests flat
+    # against the throat and lower edge of the RED forehand rubber (+grip_z side).
+    bpy.context.view_layer.update()
+    g_head = grip_pb.head.copy()
+    g_mat = grip_pb.matrix.to_3x3()
+    g_x = g_mat.col[0].normalized()
+    g_y = g_mat.col[1].normalized()
+    g_z = g_mat.col[2].normalized()
+
+    t1_pb = arm_obj.pose.bones["Thumb1.R"]
+    t1_target = g_head + g_x * 0.026 + g_y * 0.012 + g_z * 0.018
+    aim_bone_world(arm_obj, "Thumb1.R", (t1_target - t1_pb.head).normalized(), g_z)
+
+    t2_pb = arm_obj.pose.bones["Thumb2.R"]
+    t2_target = g_head + g_x * 0.022 + g_y * 0.056 + g_z * 0.014
+    aim_bone_world(arm_obj, "Thumb2.R", (t2_target - t2_pb.head).normalized(), g_z)
 
 
 def reset_pose(arm_obj):
@@ -327,161 +444,323 @@ def reset_pose(arm_obj):
     bpy.context.view_layer.update()
 
 
+def rot_from_pyr(pitch_fwd_deg, yaw_right_deg, roll_right_deg):
+    return (
+        mathutils.Matrix.Rotation(d2r(-yaw_right_deg), 3, "Z")
+        @ mathutils.Matrix.Rotation(d2r(-roll_right_deg), 3, "Y")
+        @ mathutils.Matrix.Rotation(d2r(pitch_fwd_deg), 3, "X")
+    )
+
+
+def orient_shakehand_hand_r(arm_obj, blade_tip_dir, red_face_normal, tilt_deg=(0.0, 0.0, 0.0)):
+    # Since RacketGrip is rigidly fixed inside Hand.R rest pose, compute exact Hand.R world basis
+    # that places RacketGrip's +Y along blade_tip_dir and +Z along red_face_normal,
+    # keeping thumb (+X = Y x Z) upright (+Z world) unless explicitly inverted!
+    hand_rest = arm_obj.data.bones["Hand.R"].matrix_local.to_3x3()
+    grip_rest = arm_obj.data.bones["RacketGrip"].matrix_local.to_3x3()
+    grip_in_hand = hand_rest.inverted() @ grip_rest
+    target_grip_rot = basis_from_y_and_z(blade_tip_dir, red_face_normal)
+    target_hand_rot = target_grip_rot @ grip_in_hand.inverted()
+    set_pose_bone_world_basis(arm_obj, arm_obj.pose.bones["Hand.R"], target_hand_rot)
+
+    apply_true_shakehand_fingers(arm_obj)
+
+    tilt_pb = arm_obj.pose.bones["RacketTilt"]
+    tilt_pb.rotation_mode = "QUATERNION"
+    tilt_pb.rotation_quaternion = mathutils.Euler(
+        (d2r(tilt_deg[0]), d2r(tilt_deg[1]), d2r(tilt_deg[2])), "XYZ"
+    ).to_quaternion()
+    bpy.context.view_layer.update()
+
+
 def apply_athletic_pose(arm_obj, cfg):
-    """
-    Build a biomechanically grounded pose from world-space targets (Blender Z-up, facing -Y, Right = -X):
-      hips_offset: (dx, dy, dz) offset of Hips from rest (0, 0.005, 0.943)
-      hips_rot: (pitch_fwd_deg, yaw_right_deg, roll_right_deg)
-      torso_rot: (pitch_fwd_deg, yaw_right_deg, roll_right_deg) split across Spine & Chest
-      head_look: world direction head faces (default straight ahead toward opponent -Y)
-      foot_r, foot_l: world ankle positions (default planted around z=0.115 so soles touch floor!)
-      knee_r_pole, knee_l_pole: world knee forward/outward hints
-      hand_r_pos, elbow_r_pole: right racket-hand wrist target & elbow pole
-      hand_l_pos, elbow_l_pole: left balance-hand wrist target & elbow pole
-      racket_tip_dir: desired world direction of blade tip (handle -> tip)
-      racket_red_normal: desired world normal of RED forehand rubber face!
-      racket_tilt_local_deg: (rx, ry, rz) baked onto RacketTilt child bone so spin tilt lives on RacketTilt!
-      finger_curl_r: radians curling right fingers inward around handle
-      thumb_curl_r: radians curling right thumb across forehand rubber edge
-    """
     reset_pose(arm_obj)
     hips_pb = arm_obj.pose.bones["Hips"]
-
-    # Hips translation in Hips bone local space (since Hips has roll_axis=(0,-1,0), local +Y=world +Z, local +Z=world -Y, local +X=world -X!)
     dx, dy, dz = cfg.get("hips_offset", (0.0, 0.0, -0.10))
-    rest_m3 = hips_pb.bone.matrix_local.to_3x3()
-    hips_pb.location = rest_m3.inverted() @ vec((dx, dy, dz))
-
-    def rot_from_pyr(pitch_fwd_deg, yaw_right_deg, roll_right_deg):
-        # World-space torso orientation:
-        #   Rest torso has up = +Z, front = -Y, right = -X.
-        #   pitch_fwd > 0 leans chest forward (-Y) -> rotation around +X by -pitch_fwd!
-        #     Check: R_x(-a) applied to (0,0,1) = (0, sin(-a)*(-1)? Wait: R_x(a) maps (0,0,1) -> (0, -sin(a), cos(a))!
-        #     So POSITIVE R_x(+a) tilts +Z toward -Y (FORWARD)!
-        #   yaw_right > 0 turns torso toward right (-X) -> R_z(-yaw_right) maps (0,-1,0) -> (-sin(yaw), -cos(yaw), 0)!
-        #   roll_right > 0 leans torso toward right (-X) -> R_y(-roll_right) maps (0,0,1) -> (-sin(roll), 0, cos(roll))!
-        r = (
-            mathutils.Matrix.Rotation(d2r(-yaw_right_deg), 3, "Z")
-            @ mathutils.Matrix.Rotation(d2r(-roll_right_deg), 3, "Y")
-            @ mathutils.Matrix.Rotation(d2r(pitch_fwd_deg), 3, "X")
-        )
-        return r
+    hips_pb.location = hips_pb.bone.matrix_local.to_3x3().inverted() @ vec((dx, dy, dz))
 
     hp, hy, hr = cfg.get("hips_rot", (10.0, 8.0, 0.0))
     r_hips = rot_from_pyr(hp, hy, hr)
     aim_bone_world(arm_obj, "Hips", r_hips @ vec((0, 0, 1)), r_hips @ vec((0, -1, 0)))
 
-    tp, ty, tr = cfg.get("torso_rot", (20.0, 10.0, 0.0))
+    tp, ty, tr = cfg.get("torso_rot", (18.0, 8.0, 0.0))
     r_spine = rot_from_pyr(hp + tp * 0.45, hy + ty * 0.45, hr + tr * 0.45)
     r_chest = rot_from_pyr(hp + tp, hy + ty, hr + tr)
     aim_bone_world(arm_obj, "Spine", r_spine @ vec((0, 0, 1)), r_spine @ vec((0, -1, 0)))
     aim_bone_world(arm_obj, "Chest", r_chest @ vec((0, 0, 1)), r_chest @ vec((0, -1, 0)))
 
-    # Keep head upright and eyes locked forward toward the ball/opponent (-Y)!
     head_dir = vec(cfg.get("head_look", (0.0, -1.0, -0.10))).normalized()
     head_up = vec(cfg.get("head_up", (0.0, 0.0, 1.0))).normalized()
     neck_up = (r_chest @ vec((0, 0, 1))).lerp(head_up, 0.55).normalized()
     aim_bone_world(arm_obj, "Neck", neck_up, head_dir)
     aim_bone_world(arm_obj, "Head", head_up, head_dir)
 
-    # Legs via analytical 2-bone IK keeping feet grounded flat on Z=0!
-    foot_r = vec(cfg.get("foot_r", (-0.24, 0.10, 0.115)))
-    foot_l = vec(cfg.get("foot_l", (0.24, -0.06, 0.115)))
-    knee_r_pole = vec(cfg.get("knee_r_pole", (-0.34, -0.55, 0.48)))
-    knee_l_pole = vec(cfg.get("knee_l_pole", (0.34, -0.60, 0.48)))
-    solve_two_bone_ik(arm_obj, "Thigh.R", "Shin.R", foot_r, knee_r_pole)
-    solve_two_bone_ik(arm_obj, "Thigh.L", "Shin.L", foot_l, knee_l_pole)
+    foot_r = vec(cfg.get("foot_r", (-0.25, 0.12, 0.115)))
+    foot_l = vec(cfg.get("foot_l", (0.25, -0.06, 0.115)))
+    knee_r_pole = vec(cfg.get("knee_r_pole", (-0.36, -0.55, 0.48)))
+    knee_l_pole = vec(cfg.get("knee_l_pole", (0.36, -0.62, 0.48)))
+    solve_leg_ik(arm_obj, "R", foot_r, knee_r_pole)
+    solve_leg_ik(arm_obj, "L", foot_l, knee_l_pole)
 
-    # Keep feet flat on the floor (or angled slightly during dive)
     foot_r_fwd = vec(cfg.get("foot_r_fwd", (-0.28, -0.96, 0.0))).normalized()
     foot_l_fwd = vec(cfg.get("foot_l_fwd", (0.22, -0.97, 0.0))).normalized()
-    foot_r_up = vec(cfg.get("foot_r_up", (0.0, 0.0, 1.0))).normalized()
-    foot_l_up = vec(cfg.get("foot_l_up", (0.0, 0.0, 1.0))).normalized()
-    aim_bone_world(arm_obj, "Foot.R", (foot_r_fwd + vec((0, 0, -0.45))).normalized(), foot_r_up)
-    aim_bone_world(arm_obj, "Toe.R", foot_r_fwd, foot_r_up)
-    aim_bone_world(arm_obj, "Foot.L", (foot_l_fwd + vec((0, 0, -0.45))).normalized(), foot_l_up)
-    aim_bone_world(arm_obj, "Toe.L", foot_l_fwd, foot_l_up)
+    aim_bone_world(arm_obj, "Foot.R", (foot_r_fwd + vec((0, 0, -0.45))).normalized(), vec((0, 0, 1)))
+    aim_bone_world(arm_obj, "Toe.R", foot_r_fwd, vec((0, 0, 1)))
+    aim_bone_world(arm_obj, "Foot.L", (foot_l_fwd + vec((0, 0, -0.45))).normalized(), vec((0, 0, 1)))
+    aim_bone_world(arm_obj, "Toe.L", foot_l_fwd, vec((0, 0, 1)))
 
-    # Right racket arm: subtle clavicle follow before 2-bone IK eliminates deltoid pinch on wide/high reaches.
-    hand_r = vec(cfg.get("hand_r", (-0.24, -0.38, 0.94)))
-    elbow_r_pole = vec(cfg.get("elbow_r_pole", (-0.52, 0.10, 0.86)))
-    racket_tip_dir = vec(cfg.get("racket_tip_dir", (0.55, -0.82, 0.16))).normalized()
-    racket_red_normal = vec(cfg.get("racket_red_normal", (0.12, -0.96, -0.10))).normalized()
+    # Right racket arm with clavicle follow, 2-bone IK + ForearmTwist, and rigid Shakehand Grip!
+    hand_r = vec(cfg.get("hand_r", (-0.22, -0.36, 0.94)))
+    elbow_r_pole = vec(cfg.get("elbow_r_pole", (-0.48, 0.04, 0.88)))
+    racket_tip_dir = vec(cfg.get("racket_tip_dir", (0.58, -0.80, 0.12))).normalized()
+    base_red_normal = vec(cfg.get("base_red_normal", (0.05, -1.0, 0.0))).normalized()
 
     clav_r = arm_obj.pose.bones["Clavicle.R"]
-    clav_r_rest_dir = (clav_r.tail - clav_r.head).normalized()
-    clav_r_reach = (hand_r - clav_r.head).normalized()
-    aim_bone_world(arm_obj, "Clavicle.R", clav_r_rest_dir.lerp(clav_r_reach, 0.18).normalized(), r_chest @ vec((0, -1, 0)))
+    clav_r_rest = (clav_r.tail - clav_r.head).normalized()
+    aim_bone_world(arm_obj, "Clavicle.R", clav_r_rest.lerp((hand_r - clav_r.head).normalized(), 0.16).normalized(), r_chest @ vec((0, -1, 0)))
 
-    solve_two_bone_ik(arm_obj, "UpperArm.R", "Forearm.R", hand_r, elbow_r_pole)
+    solve_arm_ik_with_twist(arm_obj, "R", hand_r, elbow_r_pole, wrist_palm_normal=base_red_normal)
+    orient_shakehand_hand_r(arm_obj, racket_tip_dir, base_red_normal, cfg.get("racket_tilt_deg", (0.0, 0.0, 0.0)))
 
-    forearm_r = arm_obj.pose.bones["Forearm.R"]
-    forearm_dir = (forearm_r.tail - forearm_r.head).normalized()
-    hand_y = (forearm_dir * 0.60 + racket_tip_dir * 0.40).normalized()
-    aim_bone_world(arm_obj, "Hand.R", hand_y, racket_red_normal)
-
-    # Authentic shakehand grip: middle/ring/pinky curl tightly around handle, index rests along blade back, thumb presses blade front.
-    pb_fingers_r = arm_obj.pose.bones["Fingers.R"]
-    pb_fingers_r.rotation_mode = "XYZ"
-    pb_fingers_r.rotation_euler = mathutils.Euler((d2r(cfg.get("finger_curl_r", 96.0)), 0.0, d2r(-12.0)), "XYZ")
-
-    pb_index_r = arm_obj.pose.bones["IndexFinger.R"]
-    pb_index_r.rotation_mode = "XYZ"
-    pb_index_r.rotation_euler = mathutils.Euler((d2r(-8.0), d2r(6.0), d2r(22.0)), "XYZ")
-
-    pb_thumb_r = arm_obj.pose.bones["Thumb.R"]
-    pb_thumb_r.rotation_mode = "XYZ"
-    pb_thumb_r.rotation_euler = mathutils.Euler((d2r(cfg.get("thumb_curl_r", 46.0)), d2r(-10.0), d2r(-24.0)), "XYZ")
-
-    base_normal = vec(cfg.get("base_red_normal", racket_red_normal)).normalized()
-    aim_bone_world(arm_obj, "RacketGrip", racket_tip_dir, base_normal)
-
-    tilt_pb = arm_obj.pose.bones["RacketTilt"]
-    tx, ty, tz = cfg.get("racket_tilt_deg", (0.0, 0.0, 0.0))
-    tilt_pb.rotation_mode = "XYZ"
-    tilt_pb.rotation_euler = mathutils.Euler((d2r(tx), d2r(ty), d2r(tz)), "XYZ")
-
-    # Left balance arm: subtle clavicle follow + 2-bone IK.
-    hand_l = vec(cfg.get("hand_l", (0.28, -0.34, 0.98)))
-    elbow_l_pole = vec(cfg.get("elbow_l_pole", (0.50, 0.08, 0.92)))
+    # Left balance arm
+    hand_l = vec(cfg.get("hand_l", (0.26, -0.36, 0.98)))
+    elbow_l_pole = vec(cfg.get("elbow_l_pole", (0.48, 0.05, 0.92)))
     clav_l = arm_obj.pose.bones["Clavicle.L"]
-    clav_l_rest_dir = (clav_l.tail - clav_l.head).normalized()
-    clav_l_reach = (hand_l - clav_l.head).normalized()
-    aim_bone_world(arm_obj, "Clavicle.L", clav_l_rest_dir.lerp(clav_l_reach, 0.16).normalized(), r_chest @ vec((0, -1, 0)))
-    solve_two_bone_ik(arm_obj, "UpperArm.L", "Forearm.L", hand_l, elbow_l_pole)
+    clav_l_rest = (clav_l.tail - clav_l.head).normalized()
+    aim_bone_world(arm_obj, "Clavicle.L", clav_l_rest.lerp((hand_l - clav_l.head).normalized(), 0.14).normalized(), r_chest @ vec((0, -1, 0)))
+    solve_arm_ik_with_twist(arm_obj, "L", hand_l, elbow_l_pole)
 
-    forearm_l = arm_obj.pose.bones["Forearm.L"]
-    hand_l_dir = vec(cfg.get("hand_l_dir", (forearm_l.tail - forearm_l.head).normalized())).normalized()
+    fa_l = arm_obj.pose.bones["ForearmTwist.L"]
+    hand_l_dir = vec(cfg.get("hand_l_dir", (fa_l.tail - fa_l.head).normalized())).normalized()
     hand_l_palm = vec(cfg.get("hand_l_palm", (-0.6, -0.4, 0.6))).normalized()
     aim_bone_world(arm_obj, "Hand.L", hand_l_dir, hand_l_palm)
 
-    pb_fingers_l = arm_obj.pose.bones["Fingers.L"]
-    pb_fingers_l.rotation_mode = "XYZ"
-    pb_fingers_l.rotation_euler = mathutils.Euler((d2r(cfg.get("finger_curl_l", 22.0)), 0.0, 0.0), "XYZ")
-    pb_thumb_l = arm_obj.pose.bones["Thumb.L"]
-    pb_thumb_l.rotation_mode = "XYZ"
-    pb_thumb_l.rotation_euler = mathutils.Euler((d2r(10.0), 0.0, 0.0), "XYZ")
-
+    pb_fl = arm_obj.pose.bones["Fingers.L"]
+    pb_fl.rotation_mode = "QUATERNION"
+    pb_fl.rotation_quaternion = mathutils.Euler((d2r(cfg.get("finger_curl_l", 22.0)), 0.0, 0.0), "XYZ").to_quaternion()
+    pb_tl = arm_obj.pose.bones["Thumb.L"]
+    pb_tl.rotation_mode = "QUATERNION"
+    pb_tl.rotation_quaternion = mathutils.Euler((d2r(10.0), 0.0, 0.0), "XYZ").to_quaternion()
     bpy.context.view_layer.update()
 
 
 # ---------------------------------------------------------------------------
-# Complete Table Tennis Action Library (23 Actions)
+# MediaPipe 3D Pose (.pose.json) -> Blender Rig Retargeter
 # ---------------------------------------------------------------------------
-# RacketTilt local axes (when blade extends forward-left horizontally from right hand):
-#   +Y = handle -> blade tip
-#   +Z = RED forehand face normal (facing opponent -Y)
-#   +X = blade width (roughly +Z up / -Z down)
-# Check rotation around +Y (handle roll):
-#   R_y(+a) applied to +Z = (+sin(a), 0, cos(a)) -> moves RED normal toward +X!
-#   When blade extends from right (-X) to left (+X) horizontally:
-#     y_axis ≈ (+0.6, -0.8, 0), z_axis ≈ (0, -1, 0) -> x_axis = y x z ≈ (0, 0, -1) (DOWNWARD)!
-#   WAIT: check cross product carefully!
-#     y = (+0.7, -0.7, 0), z = (0, -1, 0) -> y x z = (0, 0, -0.7) -> +X points DOWN (-Z)!
-#     So R_y(+angle) moves +Z (RED face normal) toward +X (DOWNWARD) = CLOSING THE BLADE FOR TOPSPIN!!
-#     And R_y(-angle) moves +Z (RED face normal) toward -X (UPWARD) = OPENING THE BLADE FOR BACKSPIN / CHOP!!
-#     And R_x(+angle) pitches the blade tip/face laterally (LEFT/RIGHT SIDESPIN)!!
-#   We will verify EVERY SINGLE SIGN visually in Blender EEVEE renders right after running!
+
+def mp_to_blender(lm, yaw_mat, mirror_x=False):
+    # MediaPipe pose_world_landmarks: +X right of image, +Y down, +Z away from camera, origin at hip midpoint.
+    # Base mapping (facing camera): Blender X = +mp.x (mirror flips X), Y = -mp.z, Z = -mp.y.
+    x = -lm[0] if mirror_x else lm[0]
+    y = -lm[2]
+    z = -lm[1]
+    return yaw_mat @ vec((x, y, z))
+
+
+def retarget_mocap_clip(arm_obj, json_path):
+    with open(json_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    action_name = data["action_name"]
+    frames = data["frames"]
+    if not frames:
+        return None
+
+    mirror_x = bool(data.get("mirror_x", False))
+    cam_yaw = float(data.get("camera_yaw_deg", 0.0))
+    yaw_mat = mathutils.Matrix.Rotation(d2r(cam_yaw), 3, "Z")
+    leg_vis_mean = float(data.get("leg_visibility_mean", 0.0))
+    use_mocap_legs = leg_vis_mean >= 0.45
+
+    # Compute scale factor from MediaPipe shoulder-to-hip torso length to our rig's exact torso height (~0.51 m).
+    rig_torso_h = (arm_obj.data.bones["Chest"].tail_local.z - arm_obj.data.bones["Hips"].head_local.z)
+    torso_samples = []
+    for fr in frames:
+        lms = fr["landmarks_mp"]
+        l_sh = mp_to_blender(lms["left_shoulder"], yaw_mat, mirror_x)
+        r_sh = mp_to_blender(lms["right_shoulder"], yaw_mat, mirror_x)
+        l_hp = mp_to_blender(lms["left_hip"], yaw_mat, mirror_x)
+        r_hp = mp_to_blender(lms["right_hip"], yaw_mat, mirror_x)
+        d = (0.5 * (l_sh + r_sh) - 0.5 * (l_hp + r_hp)).length
+        if d > 0.15:
+            torso_samples.append(d)
+    scale = (rig_torso_h / (sum(torso_samples) / len(torso_samples))) if torso_samples else 1.0
+    scale = max(0.75, min(1.35, scale))
+
+    # Nominal blade tilt for this clip's default spin metadata
+    shot_mode = data.get("default_shot_mode", "DRIVE")
+    top_in = float(data.get("default_topspin", 0.0))
+    side_in = float(data.get("default_sidespin", 0.0))
+    base_tilt_y = 32.0 * top_in if shot_mode == "DRIVE" else (-42.0 if shot_mode in ("CHOP", "PUSH") else 6.0)
+    base_tilt_x = -26.0 * side_in
+    clip_tilt = (base_tilt_x, base_tilt_y, 10.0 * side_in)
+
+    rest_hips_z = arm_obj.data.bones["Hips"].head_local.z
+
+    # Delete existing fallback action with same name if present so mocap clip cleanly replaces it!
+    existing = bpy.data.actions.get(action_name)
+    if existing is not None:
+        bpy.data.actions.remove(existing, do_unlink=True)
+    for t in list(arm_obj.animation_data.nla_tracks):
+        if t.name == action_name:
+            arm_obj.animation_data.nla_tracks.remove(t)
+
+    action = bpy.data.actions.new(name=action_name)
+    action.use_fake_user = True
+    arm_obj.animation_data.action = action
+
+    # Compute baseline root hip-to-ankle height on first visible frame to anchor ground contact at Z = 0.
+    ankle_drop_z = rest_hips_z - 0.115
+    if use_mocap_legs:
+        drops = []
+        for fr in frames:
+            lms = fr["landmarks_mp"]
+            l_hp = mp_to_blender(lms["left_hip"], yaw_mat, mirror_x) * scale
+            r_hp = mp_to_blender(lms["right_hip"], yaw_mat, mirror_x) * scale
+            l_an = mp_to_blender(lms["left_ankle"], yaw_mat, mirror_x) * scale
+            r_an = mp_to_blender(lms["right_ankle"], yaw_mat, mirror_x) * scale
+            hip_z = 0.5 * (l_hp.z + r_hp.z)
+            min_an_z = min(l_an.z, r_an.z)
+            if hip_z - min_an_z > 0.35:
+                drops.append(hip_z - min_an_z)
+        if drops:
+            ankle_drop_z = sorted(drops)[len(drops) // 2]
+
+    for idx, fr in enumerate(frames):
+        bpy.context.scene.frame_set(idx)
+        reset_pose(arm_obj)
+        lms = fr["landmarks_mp"]
+
+        def pt(name):
+            return mp_to_blender(lms[name], yaw_mat, mirror_x) * scale
+
+        l_hip, r_hip = pt("left_hip"), pt("right_hip")
+        l_sh, r_sh = pt("left_shoulder"), pt("right_shoulder")
+        l_el, r_el = pt("left_elbow"), pt("right_elbow")
+        l_wr, r_wr = pt("left_wrist"), pt("right_wrist")
+        l_kn, r_kn = pt("left_knee"), pt("right_knee")
+        l_an, r_an = pt("left_ankle"), pt("right_ankle")
+        nose = pt("nose")
+
+        if mirror_x:
+            l_hip, r_hip = r_hip, l_hip
+            l_sh, r_sh = r_sh, l_sh
+            l_el, r_el = r_el, l_el
+            l_wr, r_wr = r_wr, l_wr
+            l_kn, r_kn = r_kn, l_kn
+            l_an, r_an = r_an, l_an
+
+        hip_mid = 0.5 * (l_hip + r_hip)
+        sh_mid = 0.5 * (l_sh + r_sh)
+
+        # Ground-anchored hips world position
+        if use_mocap_legs:
+            lowest_ankle_z = min(l_an.z, r_an.z)
+            hips_world_z = max(0.55, min(rest_hips_z + 0.05, 0.115 + (hip_mid.z - lowest_ankle_z)))
+        else:
+            hips_world_z = rest_hips_z - 0.11
+
+        world_shift = vec((0.0, 0.0, hips_world_z)) - hip_mid
+        hips_pb = arm_obj.pose.bones["Hips"]
+        hips_delta_world = vec((0.0, 0.0, hips_world_z - rest_hips_z))
+        hips_pb.location = hips_pb.bone.matrix_local.to_3x3().inverted() @ hips_delta_world
+
+        # Hips orientation from hip_right -> hip_left and torso up
+        torso_up = (sh_mid - hip_mid)
+        torso_up = torso_up.normalized() if torso_up.length > 1e-4 else vec((0, 0, 1))
+        hip_left_vec = (l_hip - r_hip)
+        hip_fwd = hip_left_vec.cross(torso_up)
+        if hip_fwd.length < 1e-4:
+            hip_fwd = vec((0, -1, 0))
+        else:
+            hip_fwd.normalize()
+            if hip_fwd.y > 0.25:
+                hip_fwd = -hip_fwd
+
+        sh_left_vec = (l_sh - r_sh)
+        sh_fwd = sh_left_vec.cross(torso_up)
+        if sh_fwd.length < 1e-4:
+            sh_fwd = hip_fwd
+        else:
+            sh_fwd.normalize()
+            if sh_fwd.y > 0.25:
+                sh_fwd = -sh_fwd
+
+        aim_bone_world(arm_obj, "Hips", torso_up, hip_fwd)
+        aim_bone_world(arm_obj, "Spine", torso_up, hip_fwd.lerp(sh_fwd, 0.45).normalized())
+        aim_bone_world(arm_obj, "Chest", torso_up, sh_fwd)
+
+        head_up = (nose - sh_mid)
+        head_up = head_up.normalized() if head_up.length > 1e-4 else vec((0, 0, 1))
+        head_fwd = vec((0.0, -1.0, -0.10)).lerp(sh_fwd, 0.35).normalized()
+        aim_bone_world(arm_obj, "Neck", torso_up.lerp(head_up, 0.5).normalized(), head_fwd)
+        aim_bone_world(arm_obj, "Head", vec((0, 0, 1)).lerp(head_up, 0.35).normalized(), head_fwd)
+
+        # Legs: either full MediaPipe IK (clamped >= floor) or grounded athletic stance if table hides legs
+        if use_mocap_legs:
+            fr_pos = r_an + world_shift
+            fl_pos = l_an + world_shift
+            fr_pos.z = max(0.115, fr_pos.z)
+            fl_pos.z = max(0.115, fl_pos.z)
+            kr_pole = r_kn + world_shift + vec((0.0, -0.25, 0.0))
+            kl_pole = l_kn + world_shift + vec((0.0, -0.25, 0.0))
+            solve_leg_ik(arm_obj, "R", fr_pos, kr_pole)
+            solve_leg_ik(arm_obj, "L", fl_pos, kl_pole)
+        else:
+            solve_leg_ik(arm_obj, "R", vec((-0.25, 0.12, 0.115)), vec((-0.36, -0.55, 0.48)))
+            solve_leg_ik(arm_obj, "L", vec((0.25, -0.06, 0.115)), vec((0.36, -0.62, 0.48)))
+
+        aim_bone_world(arm_obj, "Foot.R", vec((-0.25, -0.95, -0.40)).normalized(), vec((0, 0, 1)))
+        aim_bone_world(arm_obj, "Toe.R", vec((-0.25, -0.97, 0.0)).normalized(), vec((0, 0, 1)))
+        aim_bone_world(arm_obj, "Foot.L", vec((0.22, -0.95, -0.40)).normalized(), vec((0, 0, 1)))
+        aim_bone_world(arm_obj, "Toe.L", vec((0.22, -0.97, 0.0)).normalized(), vec((0, 0, 1)))
+
+        # Arms driven directly by MediaPipe wrist & elbow trajectories with ForearmTwist!
+        r_wr_w = r_wr + world_shift
+        r_el_w = r_el + world_shift
+        l_wr_w = l_wr + world_shift
+        l_el_w = l_el + world_shift
+
+        forearm_dir_r = (r_wr_w - r_el_w)
+        forearm_dir_r = forearm_dir_r.normalized() if forearm_dir_r.length > 1e-4 else vec((-0.4, -0.9, 0.1)).normalized()
+        # Keep right-hand shakehand chirality upright (thumb +X = blade_tip x red_face pointing +Z world):
+        # red_face_norm = world_up x forearm_dir_r always points inward/palm-side!
+        red_face_norm = vec((0.0, 0.0, 1.0)).cross(forearm_dir_r)
+        if red_face_norm.length < 1e-4:
+            red_face_norm = vec((1.0, 0.0, 0.0))
+        else:
+            red_face_norm.normalize()
+
+        clav_r = arm_obj.pose.bones["Clavicle.R"]
+        aim_bone_world(arm_obj, "Clavicle.R", (clav_r.tail - clav_r.head).normalized().lerp((r_wr_w - clav_r.head).normalized(), 0.18).normalized(), sh_fwd)
+        solve_arm_ik_with_twist(arm_obj, "R", r_wr_w, r_el_w, wrist_palm_normal=red_face_norm)
+        orient_shakehand_hand_r(arm_obj, forearm_dir_r, red_face_norm, clip_tilt)
+
+        clav_l = arm_obj.pose.bones["Clavicle.L"]
+        aim_bone_world(arm_obj, "Clavicle.L", (clav_l.tail - clav_l.head).normalized().lerp((l_wr_w - clav_l.head).normalized(), 0.14).normalized(), sh_fwd)
+        solve_arm_ik_with_twist(arm_obj, "L", l_wr_w, l_el_w)
+        fa_l = arm_obj.pose.bones["ForearmTwist.L"]
+        aim_bone_world(arm_obj, "Hand.L", (fa_l.tail - fa_l.head).normalized(), vec((-0.6, -0.4, 0.6)).normalized())
+        arm_obj.pose.bones["Fingers.L"].rotation_quaternion = mathutils.Euler((d2r(22.0), 0.0, 0.0), "XYZ").to_quaternion()
+
+        for pb in arm_obj.pose.bones:
+            pb.keyframe_insert(data_path="rotation_quaternion", frame=idx)
+            if pb.name == "Hips":
+                pb.keyframe_insert(data_path="location", frame=idx)
+
+    track = arm_obj.animation_data.nla_tracks.new()
+    track.name = action_name
+    strip = track.strips.new(name=action_name, start=0, action=action)
+    strip.action_frame_start = 0
+    strip.action_frame_end = max(1, len(frames) - 1)
+    track.mute = True
+    print(f"RETARGETED MOCAP ACTION: {action_name} ({len(frames)} frames, legs={'mocap' if use_mocap_legs else 'grounded_ik'})")
+    return action_name
+
+
+# ---------------------------------------------------------------------------
+# Baseline 23 Actions (Replaced Automatically by Any Matching .pose.json Clip)
+# ---------------------------------------------------------------------------
 
 READY = {
     "hips_offset": (0.0, 0.02, -0.10),
@@ -492,11 +771,13 @@ READY = {
     "foot_l": (0.25, -0.06, 0.115),
     "knee_r_pole": (-0.36, -0.55, 0.48),
     "knee_l_pole": (0.36, -0.62, 0.48),
-    "hand_r": (-0.22, -0.36, 0.94),
-    "elbow_r_pole": (-0.48, 0.04, 0.88),
-    "racket_tip_dir": (0.58, -0.80, 0.12),
-    "base_red_normal": (0.05, -1.0, 0.0),
-    "racket_tilt_deg": (0.0, 8.0, 0.0),
+    # True upright right-hand shakehand ready stance:
+    # Blade extends forward-right (-X, -Y), thumb strictly UP (+Z), RED palm face inward-forward (+X, -Y), 3 fingers curled underneath!
+    "hand_r": (-0.20, -0.40, 0.94),
+    "elbow_r_pole": (-0.46, 0.02, 0.88),
+    "racket_tip_dir": (-0.42, -0.88, 0.20),
+    "base_red_normal": (0.88, -0.42, 0.06),
+    "racket_tilt_deg": (0.0, 0.0, 0.0),
     "hand_l": (0.26, -0.36, 0.98),
     "elbow_l_pole": (0.48, 0.05, 0.92),
 }
@@ -508,57 +789,26 @@ def merge_cfg(base, patch):
     return out
 
 
-def build_action_specs():
+def build_baseline_specs():
     specs = []
-
-    # 1. idle_ready
     specs.append(("idle_ready", 36, [
         (0, READY),
-        (18, merge_cfg(READY, {
-            "hips_offset": (0.0, 0.02, -0.13),
-            "torso_rot": (21.0, 8.0, 0.0),
-            "hand_r": (-0.22, -0.38, 0.91),
-            "hand_l": (0.26, -0.37, 0.95),
-        })),
+        (18, merge_cfg(READY, {"hips_offset": (0.0, 0.02, -0.13), "torso_rot": (21.0, 8.0, 0.0), "hand_r": (-0.22, -0.40, 0.91)})),
         (36, READY),
     ]))
-
-    # 2. aim_lock
     aim = merge_cfg(READY, {
-        "hips_offset": (0.0, -0.02, -0.16),
-        "hips_rot": (16.0, 14.0, 0.0),
-        "torso_rot": (24.0, 12.0, 0.0),
-        "foot_r": (-0.28, 0.14, 0.115),
-        "foot_l": (0.28, -0.08, 0.115),
-        "hand_r": (-0.28, -0.34, 0.88),
-        "racket_tip_dir": (0.50, -0.85, 0.10),
-        "racket_tilt_deg": (0.0, 12.0, 0.0),
+        "hips_offset": (0.0, -0.02, -0.16), "hips_rot": (16.0, 14.0, 0.0), "torso_rot": (24.0, 12.0, 0.0),
+        "foot_r": (-0.28, 0.14, 0.115), "foot_l": (0.28, -0.08, 0.115),
+        "hand_r": (-0.26, -0.36, 0.88), "racket_tip_dir": (-0.48, -0.86, 0.14), "base_red_normal": (0.86, -0.48, 0.06), "racket_tilt_deg": (0.0, 12.0, 0.0),
     })
-    specs.append(("aim_lock", 24, [
-        (0, aim),
-        (12, merge_cfg(aim, {"hips_offset": (0.0, -0.02, -0.175)})),
-        (24, aim),
-    ]))
-
-    # 3. focus_ready
+    specs.append(("aim_lock", 24, [(0, aim), (12, merge_cfg(aim, {"hips_offset": (0.0, -0.02, -0.175)})), (24, aim)]))
     focus = merge_cfg(READY, {
-        "hips_offset": (0.0, -0.04, -0.20),
-        "hips_rot": (18.0, 18.0, 0.0),
-        "torso_rot": (28.0, 16.0, 0.0),
-        "foot_r": (-0.31, 0.16, 0.115),
-        "foot_l": (0.31, -0.10, 0.115),
-        "hand_r": (-0.26, -0.40, 0.86),
-        "racket_tip_dir": (0.55, -0.82, 0.14),
-        "racket_tilt_deg": (0.0, 14.0, 0.0),
-        "hand_l": (0.22, -0.42, 0.90),
+        "hips_offset": (0.0, -0.04, -0.20), "hips_rot": (18.0, 18.0, 0.0), "torso_rot": (28.0, 16.0, 0.0),
+        "foot_r": (-0.31, 0.16, 0.115), "foot_l": (0.31, -0.10, 0.115),
+        "hand_r": (-0.26, -0.42, 0.86), "racket_tip_dir": (-0.52, -0.84, 0.16), "base_red_normal": (0.84, -0.52, 0.06), "racket_tilt_deg": (0.0, 14.0, 0.0),
     })
-    specs.append(("focus_ready", 30, [
-        (0, focus),
-        (15, merge_cfg(focus, {"hips_offset": (0.0, -0.04, -0.22), "hand_r": (-0.26, -0.41, 0.84)})),
-        (30, focus),
-    ]))
+    specs.append(("focus_ready", 30, [(0, focus), (15, merge_cfg(focus, {"hips_offset": (0.0, -0.04, -0.22)})), (30, focus)]))
 
-    # 4-7. Four-way athletic footwork loops
     specs.append(("walk_forward", 20, [
         (0, READY),
         (5, merge_cfg(READY, {"hips_offset": (0.0, -0.04, -0.08), "foot_r": (-0.24, -0.04, 0.18), "foot_l": (0.24, 0.08, 0.115)})),
@@ -585,435 +835,111 @@ def build_action_specs():
         (12, merge_cfg(READY, {"hips_offset": (-0.02, 0.02, -0.13), "foot_r": (-0.30, 0.12, 0.115), "foot_l": (0.20, -0.06, 0.115)})),
         (18, READY),
     ]))
-
-    # 8-9. Explosive Sidesteps (tilting body & Strike Zone toward Sweet Spot)
     specs.append(("sidestep_right", 18, [
         (0, READY),
-        (5, merge_cfg(READY, {
-            "hips_offset": (-0.12, 0.04, -0.16),
-            "hips_rot": (14.0, 26.0, 12.0), "torso_rot": (20.0, 20.0, 10.0),
-            "foot_r": (-0.42, 0.16, 0.12), "foot_l": (0.12, -0.08, 0.14),
-            "hand_r": (-0.46, -0.26, 0.88), "elbow_r_pole": (-0.64, 0.12, 0.84),
-            "racket_tip_dir": (0.25, -0.95, 0.12),
-        })),
-        (11, merge_cfg(READY, {
-            "hips_offset": (-0.18, 0.02, -0.19),
-            "hips_rot": (16.0, 32.0, 14.0), "torso_rot": (22.0, 24.0, 12.0),
-            "foot_r": (-0.46, 0.14, 0.115), "foot_l": (0.08, -0.06, 0.115),
-            "hand_r": (-0.54, -0.28, 0.86), "elbow_r_pole": (-0.70, 0.12, 0.82),
-            "racket_tip_dir": (0.30, -0.94, 0.12),
-        })),
+        (5, merge_cfg(READY, {"hips_offset": (-0.12, 0.04, -0.16), "hips_rot": (14.0, 26.0, 12.0), "torso_rot": (20.0, 20.0, 10.0), "foot_r": (-0.42, 0.16, 0.12), "foot_l": (0.12, -0.08, 0.14), "hand_r": (-0.46, -0.26, 0.88), "elbow_r_pole": (-0.64, 0.12, 0.84), "racket_tip_dir": (-0.58, -0.80, 0.12), "base_red_normal": (0.80, -0.58, 0.06)})),
+        (11, merge_cfg(READY, {"hips_offset": (-0.18, 0.02, -0.19), "hips_rot": (16.0, 32.0, 14.0), "torso_rot": (22.0, 24.0, 12.0), "foot_r": (-0.46, 0.14, 0.115), "foot_l": (0.08, -0.06, 0.115), "hand_r": (-0.54, -0.28, 0.86), "elbow_r_pole": (-0.70, 0.12, 0.82), "racket_tip_dir": (-0.64, -0.76, 0.12), "base_red_normal": (0.76, -0.64, 0.06)})),
         (18, READY),
     ]))
     specs.append(("sidestep_left", 18, [
         (0, READY),
-        (5, merge_cfg(READY, {
-            "hips_offset": (0.12, 0.0, -0.16),
-            "hips_rot": (14.0, -14.0, -12.0), "torso_rot": (20.0, -12.0, -10.0),
-            "foot_l": (0.42, -0.08, 0.12), "foot_r": (-0.12, 0.12, 0.14),
-            "hand_r": (0.02, -0.44, 0.90), "elbow_r_pole": (-0.28, -0.10, 0.84),
-            "racket_tip_dir": (0.85, -0.50, 0.10),
-        })),
-        (11, merge_cfg(READY, {
-            "hips_offset": (0.18, -0.02, -0.19),
-            "hips_rot": (16.0, -20.0, -14.0), "torso_rot": (22.0, -16.0, -12.0),
-            "foot_l": (0.46, -0.10, 0.115), "foot_r": (-0.08, 0.10, 0.115),
-            "hand_r": (0.08, -0.46, 0.88), "elbow_r_pole": (-0.24, -0.12, 0.82),
-            "racket_tip_dir": (0.88, -0.45, 0.10),
-        })),
+        (5, merge_cfg(READY, {"hips_offset": (0.12, 0.0, -0.16), "hips_rot": (14.0, -14.0, -12.0), "torso_rot": (20.0, -12.0, -10.0), "foot_l": (0.42, -0.08, 0.12), "foot_r": (-0.12, 0.12, 0.14), "hand_r": (0.02, -0.44, 0.90), "elbow_r_pole": (-0.28, -0.10, 0.84), "racket_tip_dir": (0.76, -0.64, 0.10), "base_red_normal": (0.64, 0.76, 0.08)})),
+        (11, merge_cfg(READY, {"hips_offset": (0.18, -0.02, -0.19), "hips_rot": (16.0, -20.0, -14.0), "torso_rot": (22.0, -16.0, -12.0), "foot_l": (0.46, -0.10, 0.115), "foot_r": (-0.08, 0.10, 0.115), "hand_r": (0.08, -0.46, 0.88), "elbow_r_pole": (-0.24, -0.12, 0.82), "racket_tip_dir": (0.80, -0.58, 0.10), "base_red_normal": (0.58, 0.80, 0.08)})),
         (18, READY),
     ]))
-
-    # 10-11. Extreme Dives (grounded athletic lunge stretching fully wide)
     specs.append(("dive_right", 32, [
         (0, READY),
-        (8, merge_cfg(READY, {
-            "hips_offset": (-0.34, -0.04, -0.34),
-            "hips_rot": (26.0, 28.0, 28.0), "torso_rot": (22.0, 18.0, 18.0),
-            "foot_r": (-0.64, -0.12, 0.115), "foot_l": (0.18, 0.18, 0.125),
-            "knee_r_pole": (-0.72, -0.55, 0.42), "knee_l_pole": (0.12, -0.45, 0.35),
-            "hand_r": (-0.96, -0.46, 0.78), "elbow_r_pole": (-0.72, 0.08, 0.88),
-            "racket_tip_dir": (-0.75, -0.60, 0.25), "base_red_normal": (0.15, -0.82, 0.55),
-            "racket_tilt_deg": (0.0, -24.0, 0.0),
-            "hand_l": (0.20, 0.12, 0.88), "elbow_l_pole": (0.40, 0.35, 0.92),
-        })),
-        (18, merge_cfg(READY, {
-            "hips_offset": (-0.22, -0.02, -0.24),
-            "hips_rot": (18.0, 18.0, 14.0), "torso_rot": (18.0, 12.0, 10.0),
-            "foot_r": (-0.50, -0.02, 0.115), "foot_l": (0.20, 0.06, 0.115),
-            "hand_r": (-0.64, -0.38, 0.86), "racket_tip_dir": (0.10, -0.96, 0.20),
-        })),
+        (8, merge_cfg(READY, {"hips_offset": (-0.34, -0.04, -0.34), "hips_rot": (26.0, 28.0, 28.0), "torso_rot": (22.0, 18.0, 18.0), "foot_r": (-0.64, -0.12, 0.115), "foot_l": (0.18, 0.18, 0.125), "knee_r_pole": (-0.72, -0.55, 0.42), "knee_l_pole": (0.12, -0.45, 0.35), "hand_r": (-0.96, -0.46, 0.78), "elbow_r_pole": (-0.72, 0.08, 0.88), "racket_tip_dir": (-0.75, -0.60, 0.25), "base_red_normal": (0.60, -0.75, 0.18), "racket_tilt_deg": (0.0, -24.0, 0.0), "hand_l": (0.20, 0.12, 0.88), "elbow_l_pole": (0.40, 0.35, 0.92)})),
+        (18, merge_cfg(READY, {"hips_offset": (-0.22, -0.02, -0.24), "hips_rot": (18.0, 18.0, 14.0), "torso_rot": (18.0, 12.0, 10.0), "foot_r": (-0.50, -0.02, 0.115), "foot_l": (0.20, 0.06, 0.115), "hand_r": (-0.64, -0.38, 0.86), "racket_tip_dir": (-0.56, -0.80, 0.20), "base_red_normal": (0.80, -0.56, 0.08)})),
         (32, READY),
     ]))
-
     specs.append(("dive_left", 32, [
         (0, READY),
-        (8, merge_cfg(READY, {
-            "hips_offset": (0.34, -0.04, -0.34),
-            "hips_rot": (26.0, -34.0, -28.0), "torso_rot": (22.0, -24.0, -18.0),
-            "foot_l": (0.64, -0.12, 0.115), "foot_r": (-0.18, 0.18, 0.125),
-            "knee_l_pole": (0.72, -0.55, 0.42), "knee_r_pole": (-0.12, -0.45, 0.35),
-            "hand_r": (0.48, -0.58, 0.80), "elbow_r_pole": (0.10, -0.12, 0.86),
-            "racket_tip_dir": (0.85, -0.45, 0.20), "base_red_normal": (-0.20, 0.72, -0.66),
-            "racket_tilt_deg": (0.0, 22.0, 0.0),
-            "hand_l": (0.62, 0.16, 0.84), "elbow_l_pole": (0.58, 0.40, 0.92),
-        })),
-        (18, merge_cfg(READY, {
-            "hips_offset": (0.20, -0.02, -0.22),
-            "hips_rot": (18.0, -18.0, -14.0), "torso_rot": (18.0, -12.0, -10.0),
-            "foot_l": (0.48, -0.06, 0.115), "foot_r": (-0.20, 0.10, 0.115),
-            "hand_r": (0.16, -0.44, 0.88),
-        })),
+        (8, merge_cfg(READY, {"hips_offset": (0.34, -0.04, -0.34), "hips_rot": (26.0, -34.0, -28.0), "torso_rot": (22.0, -24.0, -18.0), "foot_l": (0.64, -0.12, 0.115), "foot_r": (-0.18, 0.18, 0.125), "knee_l_pole": (0.72, -0.55, 0.42), "knee_r_pole": (-0.12, -0.45, 0.35), "hand_r": (0.48, -0.58, 0.80), "elbow_r_pole": (0.10, -0.12, 0.86), "racket_tip_dir": (0.85, -0.45, 0.20), "base_red_normal": (0.45, 0.85, 0.12), "racket_tilt_deg": (0.0, 22.0, 0.0), "hand_l": (0.62, 0.16, 0.84), "elbow_l_pole": (0.58, 0.40, 0.92)})),
+        (18, merge_cfg(READY, {"hips_offset": (0.20, -0.02, -0.22), "hips_rot": (18.0, -18.0, -14.0), "torso_rot": (18.0, -12.0, -10.0), "foot_l": (0.48, -0.06, 0.115), "foot_r": (-0.20, 0.10, 0.115), "hand_r": (0.16, -0.44, 0.88), "racket_tip_dir": (0.66, -0.74, 0.12), "base_red_normal": (0.74, 0.66, 0.08)})),
         (32, READY),
     ]))
-
-    # 12. fh_drive_topspin: deep low-back coil -> explosive low-to-high forward brush with CLOSED blade (~40 deg forward)!
     specs.append(("fh_drive_topspin", 26, [
         (0, READY),
-        (7, merge_cfg(READY, {
-            "hips_offset": (-0.06, 0.06, -0.17),
-            "hips_rot": (16.0, 38.0, 6.0), "torso_rot": (22.0, 34.0, 6.0),
-            "foot_r": (-0.28, 0.18, 0.115), "foot_l": (0.24, -0.08, 0.115),
-            "hand_r": (-0.54, 0.12, 0.74), "elbow_r_pole": (-0.56, 0.30, 0.96),
-            "racket_tip_dir": (-0.30, -0.82, -0.48),
-            "base_red_normal": (0.30, -0.94, 0.0),
-            "racket_tilt_deg": (0.0, 38.0, 0.0),
-            "hand_l": (0.08, -0.42, 0.98),
-        })),
-        (13, merge_cfg(READY, {
-            "hips_offset": (0.03, -0.04, -0.07),
-            "hips_rot": (10.0, -8.0, -2.0), "torso_rot": (14.0, -14.0, -2.0),
-            "foot_r": (-0.26, 0.14, 0.115), "foot_l": (0.24, -0.08, 0.115),
-            "hand_r": (-0.24, -0.48, 0.98), "elbow_r_pole": (-0.48, -0.08, 0.84),
-            "racket_tip_dir": (0.68, -0.70, 0.20),
-            "base_red_normal": (0.05, -0.98, 0.0),
-            "racket_tilt_deg": (0.0, 44.0, 0.0),
-            "hand_l": (0.34, -0.14, 0.96),
-        })),
-        (19, merge_cfg(READY, {
-            "hips_offset": (0.05, -0.06, -0.04),
-            "hips_rot": (6.0, -28.0, -4.0), "torso_rot": (8.0, -26.0, -4.0),
-            "hand_r": (0.08, -0.42, 1.38), "elbow_r_pole": (-0.32, -0.25, 1.05),
-            "racket_tip_dir": (0.76, -0.42, 0.48),
-            "base_red_normal": (0.0, -0.96, 0.0),
-            "racket_tilt_deg": (0.0, 38.0, 0.0),
-            "hand_l": (0.36, 0.04, 0.92),
-        })),
+        (7, merge_cfg(READY, {"hips_offset": (-0.06, 0.06, -0.17), "hips_rot": (16.0, 38.0, 6.0), "torso_rot": (22.0, 34.0, 6.0), "foot_r": (-0.28, 0.18, 0.115), "foot_l": (0.24, -0.08, 0.115), "hand_r": (-0.54, 0.12, 0.76), "elbow_r_pole": (-0.56, 0.30, 0.96), "racket_tip_dir": (-0.82, -0.35, -0.45), "base_red_normal": (0.35, -0.92, 0.12), "racket_tilt_deg": (0.0, 32.0, 0.0), "hand_l": (0.08, -0.42, 0.98)})),
+        (13, merge_cfg(READY, {"hips_offset": (0.03, -0.04, -0.07), "hips_rot": (10.0, -8.0, -2.0), "torso_rot": (14.0, -14.0, -2.0), "hand_r": (-0.30, -0.48, 0.98), "elbow_r_pole": (-0.52, -0.08, 0.86), "racket_tip_dir": (-0.72, -0.66, 0.20), "base_red_normal": (0.64, -0.74, 0.12), "racket_tilt_deg": (0.0, 38.0, 0.0), "hand_l": (0.34, -0.14, 0.96)})),
+        (19, merge_cfg(READY, {"hips_offset": (0.05, -0.06, -0.04), "hips_rot": (6.0, -28.0, -4.0), "torso_rot": (8.0, -26.0, -4.0), "hand_r": (0.06, -0.42, 1.38), "elbow_r_pole": (-0.34, -0.25, 1.05), "racket_tip_dir": (-0.32, -0.68, 0.66), "base_red_normal": (0.82, -0.55, 0.12), "racket_tilt_deg": (0.0, 32.0, 0.0), "hand_l": (0.36, 0.04, 0.92)})),
         (26, READY),
     ]))
-
-    # 13. bh_drive_topspin: compact coil in front of waist, snappy forward-up backhand loop (BLACK face closed forward!)
     specs.append(("bh_drive_topspin", 24, [
         (0, READY),
-        (6, merge_cfg(READY, {
-            "hips_offset": (0.03, 0.02, -0.16),
-            "hips_rot": (16.0, -12.0, -4.0), "torso_rot": (22.0, -14.0, -4.0),
-            "hand_r": (0.12, -0.34, 0.84), "elbow_r_pole": (-0.32, -0.26, 0.88),
-            "racket_tip_dir": (0.86, -0.25, -0.42),
-            "base_red_normal": (0.0, 1.0, 0.0),
-            "racket_tilt_deg": (0.0, -38.0, 0.0),
-        })),
-        (12, merge_cfg(READY, {
-            "hips_offset": (-0.02, -0.04, -0.08),
-            "hips_rot": (10.0, 10.0, 2.0), "torso_rot": (14.0, 12.0, 2.0),
-            "hand_r": (-0.10, -0.52, 1.06), "elbow_r_pole": (-0.40, -0.28, 0.90),
-            "racket_tip_dir": (0.58, -0.72, 0.36),
-            "base_red_normal": (0.0, 1.0, 0.0),
-            "racket_tilt_deg": (0.0, -42.0, 0.0),
-        })),
-        (17, merge_cfg(READY, {
-            "hips_offset": (-0.04, -0.04, -0.06),
-            "hand_r": (-0.30, -0.48, 1.24), "elbow_r_pole": (-0.50, -0.15, 0.96),
-            "racket_tip_dir": (-0.15, -0.82, 0.55),
-            "base_red_normal": (0.0, 1.0, 0.0),
-            "racket_tilt_deg": (0.0, -34.0, 0.0),
-        })),
+        (6, merge_cfg(READY, {"hips_offset": (0.03, 0.02, -0.16), "hips_rot": (16.0, -12.0, -4.0), "torso_rot": (22.0, -14.0, -4.0), "hand_r": (0.12, -0.34, 0.84), "elbow_r_pole": (-0.32, -0.26, 0.88), "racket_tip_dir": (0.86, -0.25, -0.42), "base_red_normal": (0.25, 0.95, 0.12), "racket_tilt_deg": (0.0, -34.0, 0.0)})),
+        (12, merge_cfg(READY, {"hips_offset": (-0.02, -0.04, -0.08), "hips_rot": (10.0, 10.0, 2.0), "torso_rot": (14.0, 12.0, 2.0), "hand_r": (-0.10, -0.52, 1.06), "elbow_r_pole": (-0.40, -0.28, 0.90), "racket_tip_dir": (0.64, -0.68, 0.34), "base_red_normal": (0.68, 0.72, 0.10), "racket_tilt_deg": (0.0, -38.0, 0.0)})),
+        (17, merge_cfg(READY, {"hips_offset": (-0.04, -0.04, -0.06), "hand_r": (-0.30, -0.48, 1.24), "elbow_r_pole": (-0.50, -0.15, 0.96), "racket_tip_dir": (0.32, -0.78, 0.54), "base_red_normal": (0.85, 0.45, 0.10), "racket_tilt_deg": (0.0, -30.0, 0.0)})),
         (24, READY),
     ]))
-
-    # 14. fh_sidespin_right: hook loop curving right (+X) — RED face clearly yawed right-forward via RacketTilt.x
     specs.append(("fh_sidespin_right", 26, [
         (0, READY),
-        (7, merge_cfg(READY, {
-            "hips_offset": (-0.07, 0.04, -0.15),
-            "hips_rot": (14.0, 32.0, 6.0), "torso_rot": (20.0, 28.0, 6.0),
-            "hand_r": (-0.52, -0.08, 0.86), "elbow_r_pole": (-0.58, 0.22, 0.92),
-            "racket_tip_dir": (0.25, -0.92, 0.28),
-            "base_red_normal": (0.05, -0.99, 0.0),
-            "racket_tilt_deg": (-26.0, 20.0, 0.0),
-        })),
-        (13, merge_cfg(READY, {
-            "hips_offset": (0.03, -0.04, -0.08),
-            "hips_rot": (10.0, -12.0, -4.0), "torso_rot": (14.0, -18.0, -4.0),
-            "hand_r": (-0.18, -0.48, 0.98), "elbow_r_pole": (-0.46, -0.10, 0.86),
-            "racket_tip_dir": (0.48, -0.78, 0.40),
-            "base_red_normal": (0.05, -0.99, 0.0),
-            "racket_tilt_deg": (-34.0, 22.0, 0.0),
-        })),
-        (19, merge_cfg(READY, {
-            "hips_offset": (0.05, -0.05, -0.06),
-            "hips_rot": (8.0, -26.0, -6.0), "torso_rot": (10.0, -24.0, -6.0),
-            "hand_r": (0.16, -0.44, 1.16), "elbow_r_pole": (-0.26, -0.24, 0.96),
-            "racket_tip_dir": (0.76, -0.44, 0.48),
-            "base_red_normal": (0.05, -0.99, 0.0),
-            "racket_tilt_deg": (-24.0, 18.0, 0.0),
-        })),
+        (7, merge_cfg(READY, {"hips_offset": (-0.07, 0.04, -0.15), "hips_rot": (14.0, 32.0, 6.0), "torso_rot": (20.0, 28.0, 6.0), "hand_r": (-0.52, -0.08, 0.86), "elbow_r_pole": (-0.58, 0.22, 0.92), "racket_tip_dir": (-0.75, -0.60, 0.28), "base_red_normal": (0.58, -0.80, 0.10), "racket_tilt_deg": (-24.0, 18.0, 0.0)})),
+        (13, merge_cfg(READY, {"hips_offset": (0.03, -0.04, -0.08), "hips_rot": (10.0, -12.0, -4.0), "torso_rot": (14.0, -18.0, -4.0), "hand_r": (-0.26, -0.48, 0.98), "elbow_r_pole": (-0.50, -0.10, 0.86), "racket_tip_dir": (-0.64, -0.68, 0.36), "base_red_normal": (0.68, -0.72, 0.10), "racket_tilt_deg": (-30.0, 20.0, 0.0)})),
+        (19, merge_cfg(READY, {"hips_offset": (0.05, -0.05, -0.06), "hips_rot": (8.0, -26.0, -6.0), "torso_rot": (10.0, -24.0, -6.0), "hand_r": (0.12, -0.44, 1.16), "elbow_r_pole": (-0.28, -0.24, 0.96), "racket_tip_dir": (-0.30, -0.74, 0.60), "base_red_normal": (0.80, -0.58, 0.10), "racket_tilt_deg": (-22.0, 16.0, 0.0)})),
         (26, READY),
     ]))
-
-    # 15. fh_sidespin_left: reverse inside-out fade curving left (-X) — RED face clearly yawed outward-right via RacketTilt.x
     specs.append(("fh_sidespin_left", 26, [
         (0, READY),
-        (7, merge_cfg(READY, {
-            "hips_offset": (-0.02, 0.03, -0.14),
-            "hips_rot": (14.0, 18.0, 2.0), "torso_rot": (18.0, 16.0, 2.0),
-            "hand_r": (-0.26, -0.20, 0.92), "elbow_r_pole": (-0.48, 0.14, 0.92),
-            "racket_tip_dir": (0.62, -0.75, 0.22),
-            "base_red_normal": (0.0, -1.0, 0.0),
-            "racket_tilt_deg": (16.0, 14.0, -12.0),
-        })),
-        (13, merge_cfg(READY, {
-            "hips_offset": (-0.05, -0.04, -0.08),
-            "hips_rot": (10.0, -4.0, 6.0), "torso_rot": (14.0, -8.0, 6.0),
-            "hand_r": (-0.34, -0.48, 1.00), "elbow_r_pole": (-0.56, -0.04, 0.88),
-            "racket_tip_dir": (0.58, -0.76, 0.28),
-            "base_red_normal": (0.0, -1.0, 0.0),
-            "racket_tilt_deg": (20.0, 14.0, -16.0),
-        })),
-        (19, merge_cfg(READY, {
-            "hips_offset": (-0.04, -0.04, -0.07),
-            "hand_r": (-0.46, -0.42, 1.16), "elbow_r_pole": (-0.60, 0.04, 0.94),
-            "racket_tip_dir": (0.30, -0.86, 0.40),
-            "base_red_normal": (0.0, -1.0, 0.0),
-            "racket_tilt_deg": (14.0, 12.0, -12.0),
-        })),
+        (7, merge_cfg(READY, {"hips_offset": (-0.02, 0.03, -0.14), "hips_rot": (14.0, 18.0, 2.0), "torso_rot": (18.0, 16.0, 2.0), "hand_r": (-0.26, -0.20, 0.92), "elbow_r_pole": (-0.48, 0.14, 0.92), "racket_tip_dir": (-0.68, -0.70, 0.22), "base_red_normal": (0.68, -0.72, 0.10), "racket_tilt_deg": (18.0, 14.0, -12.0)})),
+        (13, merge_cfg(READY, {"hips_offset": (-0.05, -0.04, -0.08), "hips_rot": (10.0, -4.0, 6.0), "torso_rot": (14.0, -8.0, 6.0), "hand_r": (-0.36, -0.48, 1.00), "elbow_r_pole": (-0.58, -0.04, 0.88), "racket_tip_dir": (-0.72, -0.64, 0.28), "base_red_normal": (0.62, -0.78, 0.10), "racket_tilt_deg": (24.0, 14.0, -14.0)})),
+        (19, merge_cfg(READY, {"hips_offset": (-0.04, -0.04, -0.07), "hand_r": (-0.48, -0.42, 1.16), "elbow_r_pole": (-0.62, 0.04, 0.94), "racket_tip_dir": (-0.68, -0.60, 0.42), "base_red_normal": (0.58, -0.80, 0.10), "racket_tilt_deg": (16.0, 12.0, -10.0)})),
         (26, READY),
     ]))
-
-    # 16. fh_flat_hit: crisp direct punch with upright vertical blade
     specs.append(("fh_flat_hit", 22, [
         (0, READY),
-        (6, merge_cfg(READY, {
-            "hips_offset": (-0.04, 0.04, -0.11),
-            "hips_rot": (12.0, 26.0, 4.0), "torso_rot": (16.0, 22.0, 4.0),
-            "hand_r": (-0.46, -0.10, 0.96), "elbow_r_pole": (-0.56, 0.22, 0.96),
-            "racket_tip_dir": (0.25, -0.96, 0.05),
-            "base_red_normal": (0.10, -0.99, 0.0),
-            "racket_tilt_deg": (0.0, 4.0, 0.0),
-        })),
-        (11, merge_cfg(READY, {
-            "hips_offset": (0.02, -0.06, -0.08),
-            "hips_rot": (10.0, -8.0, -2.0), "torso_rot": (12.0, -12.0, -2.0),
-            "hand_r": (-0.22, -0.54, 1.00), "elbow_r_pole": (-0.48, -0.10, 0.92),
-            "racket_tip_dir": (0.62, -0.78, 0.06),
-            "base_red_normal": (0.05, -0.99, 0.0),
-            "racket_tilt_deg": (0.0, 6.0, 0.0),
-        })),
-        (16, merge_cfg(READY, {
-            "hips_offset": (0.03, -0.06, -0.08),
-            "hand_r": (-0.02, -0.50, 1.08),
-            "racket_tip_dir": (0.72, -0.68, 0.14),
-            "racket_tilt_deg": (0.0, 6.0, 0.0),
-        })),
+        (6, merge_cfg(READY, {"hips_offset": (-0.04, 0.04, -0.11), "hips_rot": (12.0, 26.0, 4.0), "torso_rot": (16.0, 22.0, 4.0), "hand_r": (-0.46, -0.10, 0.96), "elbow_r_pole": (-0.56, 0.22, 0.96), "racket_tip_dir": (-0.82, -0.56, 0.08), "base_red_normal": (0.54, -0.84, 0.06), "racket_tilt_deg": (0.0, 4.0, 0.0)})),
+        (11, merge_cfg(READY, {"hips_offset": (0.02, -0.06, -0.08), "hips_rot": (10.0, -8.0, -2.0), "torso_rot": (12.0, -12.0, -2.0), "hand_r": (-0.28, -0.54, 1.00), "elbow_r_pole": (-0.52, -0.10, 0.92), "racket_tip_dir": (-0.70, -0.70, 0.08), "base_red_normal": (0.68, -0.72, 0.06), "racket_tilt_deg": (0.0, 6.0, 0.0)})),
+        (16, merge_cfg(READY, {"hips_offset": (0.03, -0.06, -0.08), "hand_r": (-0.08, -0.50, 1.08), "racket_tip_dir": (-0.52, -0.84, 0.14), "base_red_normal": (0.82, -0.56, 0.06), "racket_tilt_deg": (0.0, 6.0, 0.0)})),
         (22, READY),
     ]))
-
-    # 17. fh_smash: high overhead windup -> explosive downward-forward smash
     specs.append(("fh_smash", 24, [
         (0, READY),
-        (6, merge_cfg(READY, {
-            "hips_offset": (-0.06, 0.06, -0.04),
-            "hips_rot": (4.0, 42.0, 6.0), "torso_rot": (4.0, 36.0, 6.0),
-            "head_look": (0.0, -0.92, 0.38),
-            "hand_r": (-0.48, 0.04, 1.48), "elbow_r_pole": (-0.64, 0.20, 1.24),
-            "racket_tip_dir": (-0.15, -0.45, 0.88),
-            "base_red_normal": (0.25, -0.94, 0.0),
-            "racket_tilt_deg": (0.0, 18.0, 0.0),
-            "hand_l": (0.14, -0.48, 1.32),
-        })),
-        (11, merge_cfg(READY, {
-            "hips_offset": (0.04, -0.10, -0.10),
-            "hips_rot": (16.0, -14.0, -4.0), "torso_rot": (22.0, -20.0, -4.0),
-            "hand_r": (-0.22, -0.56, 1.22), "elbow_r_pole": (-0.52, -0.15, 1.12),
-            "racket_tip_dir": (0.55, -0.78, 0.28),
-            "base_red_normal": (0.05, -0.98, 0.0),
-            "racket_tilt_deg": (0.0, 26.0, 0.0),
-            "hand_l": (0.38, 0.02, 0.90),
-        })),
-        (17, merge_cfg(READY, {
-            "hips_offset": (0.06, -0.10, -0.15),
-            "hips_rot": (20.0, -32.0, -6.0), "torso_rot": (24.0, -28.0, -6.0),
-            "hand_r": (0.18, -0.42, 0.90), "elbow_r_pole": (-0.24, -0.22, 0.86),
-            "racket_tip_dir": (0.82, -0.50, -0.25),
-            "racket_tilt_deg": (0.0, 22.0, 0.0),
-        })),
+        (6, merge_cfg(READY, {"hips_offset": (-0.06, 0.06, -0.04), "hips_rot": (4.0, 42.0, 6.0), "torso_rot": (4.0, 36.0, 6.0), "head_look": (0.0, -0.92, 0.38), "hand_r": (-0.48, 0.04, 1.48), "elbow_r_pole": (-0.64, 0.20, 1.24), "racket_tip_dir": (-0.55, -0.35, 0.76), "base_red_normal": (0.35, -0.92, 0.16), "racket_tilt_deg": (0.0, 16.0, 0.0), "hand_l": (0.14, -0.48, 1.32)})),
+        (11, merge_cfg(READY, {"hips_offset": (0.04, -0.10, -0.10), "hips_rot": (16.0, -14.0, -4.0), "torso_rot": (22.0, -20.0, -4.0), "hand_r": (-0.28, -0.56, 1.22), "elbow_r_pole": (-0.56, -0.15, 1.12), "racket_tip_dir": (-0.70, -0.66, 0.28), "base_red_normal": (0.64, -0.76, 0.10), "racket_tilt_deg": (0.0, 22.0, 0.0), "hand_l": (0.38, 0.02, 0.90)})),
+        (17, merge_cfg(READY, {"hips_offset": (0.06, -0.10, -0.15), "hips_rot": (20.0, -32.0, -6.0), "torso_rot": (24.0, -28.0, -6.0), "hand_r": (0.12, -0.42, 0.90), "elbow_r_pole": (-0.28, -0.22, 0.86), "racket_tip_dir": (-0.30, -0.88, -0.36), "base_red_normal": (0.86, -0.48, 0.10), "racket_tilt_deg": (0.0, 18.0, 0.0)})),
         (24, READY),
     ]))
-
-    # 18. fh_chop_backspin: high shoulder windup -> smooth downward-forward slice with WIDE OPEN blade (~48 deg skyward)!
     specs.append(("fh_chop_backspin", 28, [
         (0, READY),
-        (8, merge_cfg(READY, {
-            "hips_offset": (-0.05, 0.06, -0.07),
-            "hips_rot": (8.0, 36.0, 4.0), "torso_rot": (12.0, 30.0, 4.0),
-            "hand_r": (-0.48, 0.04, 1.28), "elbow_r_pole": (-0.60, 0.22, 1.06),
-            "racket_tip_dir": (0.20, -0.82, 0.54),
-            "base_red_normal": (0.15, -0.98, 0.0),
-            "racket_tilt_deg": (0.0, -46.0, 0.0),
-        })),
-        (15, merge_cfg(READY, {
-            "hips_offset": (0.02, -0.04, -0.18),
-            "hips_rot": (18.0, 2.0, 0.0), "torso_rot": (24.0, -4.0, 0.0),
-            "hand_r": (-0.22, -0.50, 0.86), "elbow_r_pole": (-0.48, -0.06, 0.86),
-            "racket_tip_dir": (0.64, -0.76, -0.08),
-            "base_red_normal": (0.05, -0.99, 0.0),
-            "racket_tilt_deg": (0.0, -52.0, 0.0),
-        })),
-        (21, merge_cfg(READY, {
-            "hips_offset": (0.04, -0.05, -0.20),
-            "hips_rot": (20.0, -14.0, -2.0), "torso_rot": (24.0, -16.0, -2.0),
-            "hand_r": (0.06, -0.44, 0.72), "elbow_r_pole": (-0.30, -0.14, 0.80),
-            "racket_tip_dir": (0.76, -0.60, -0.24),
-            "base_red_normal": (0.0, -0.99, 0.0),
-            "racket_tilt_deg": (0.0, -48.0, 0.0),
-        })),
+        (8, merge_cfg(READY, {"hips_offset": (-0.05, 0.06, -0.07), "hips_rot": (8.0, 36.0, 4.0), "torso_rot": (12.0, 30.0, 4.0), "hand_r": (-0.48, 0.04, 1.28), "elbow_r_pole": (-0.60, 0.22, 1.06), "racket_tip_dir": (-0.72, -0.48, 0.50), "base_red_normal": (0.48, -0.86, 0.14), "racket_tilt_deg": (0.0, -42.0, 0.0)})),
+        (15, merge_cfg(READY, {"hips_offset": (0.02, -0.04, -0.18), "hips_rot": (18.0, 2.0, 0.0), "torso_rot": (24.0, -4.0, 0.0), "hand_r": (-0.28, -0.50, 0.86), "elbow_r_pole": (-0.52, -0.06, 0.86), "racket_tip_dir": (-0.74, -0.66, -0.10), "base_red_normal": (0.66, -0.74, 0.10), "racket_tilt_deg": (0.0, -48.0, 0.0)})),
+        (21, merge_cfg(READY, {"hips_offset": (0.04, -0.05, -0.20), "hips_rot": (20.0, -14.0, -2.0), "torso_rot": (24.0, -16.0, -2.0), "hand_r": (0.02, -0.44, 0.72), "elbow_r_pole": (-0.34, -0.14, 0.80), "racket_tip_dir": (-0.45, -0.84, -0.28), "base_red_normal": (0.82, -0.54, 0.10), "racket_tilt_deg": (0.0, -44.0, 0.0)})),
         (28, READY),
     ]))
-
-    # 19. bh_chop_backspin: raised near left chest -> steep downward backhand slice with open BLACK blade!
     specs.append(("bh_chop_backspin", 28, [
         (0, READY),
-        (8, merge_cfg(READY, {
-            "hips_offset": (0.04, 0.04, -0.08),
-            "hips_rot": (10.0, -22.0, -4.0), "torso_rot": (14.0, -22.0, -4.0),
-            "hand_r": (0.14, -0.26, 1.24), "elbow_r_pole": (-0.24, -0.26, 1.04),
-            "racket_tip_dir": (0.66, -0.55, 0.50),
-            "base_red_normal": (0.0, 1.0, 0.0),
-            "racket_tilt_deg": (0.0, 46.0, 0.0),
-        })),
-        (15, merge_cfg(READY, {
-            "hips_offset": (-0.02, -0.04, -0.18),
-            "hips_rot": (18.0, 8.0, 2.0), "torso_rot": (22.0, 10.0, 2.0),
-            "hand_r": (-0.14, -0.52, 0.84), "elbow_r_pole": (-0.42, -0.20, 0.86),
-            "racket_tip_dir": (0.64, -0.76, -0.10),
-            "base_red_normal": (0.0, 1.0, 0.0),
-            "racket_tilt_deg": (0.0, 50.0, 0.0),
-        })),
-        (21, merge_cfg(READY, {
-            "hips_offset": (-0.04, -0.04, -0.20),
-            "hand_r": (-0.36, -0.44, 0.72), "elbow_r_pole": (-0.54, -0.08, 0.82),
-            "racket_tip_dir": (0.12, -0.92, -0.34),
-            "base_red_normal": (0.0, 1.0, 0.0),
-            "racket_tilt_deg": (0.0, 44.0, 0.0),
-        })),
+        (8, merge_cfg(READY, {"hips_offset": (0.04, 0.04, -0.08), "hips_rot": (10.0, -22.0, -4.0), "torso_rot": (14.0, -22.0, -4.0), "hand_r": (0.14, -0.26, 1.24), "elbow_r_pole": (-0.24, -0.26, 1.04), "racket_tip_dir": (0.66, -0.55, 0.50), "base_red_normal": (0.55, 0.82, 0.10), "racket_tilt_deg": (0.0, 42.0, 0.0)})),
+        (15, merge_cfg(READY, {"hips_offset": (-0.02, -0.04, -0.18), "hips_rot": (18.0, 8.0, 2.0), "torso_rot": (22.0, 10.0, 2.0), "hand_r": (-0.14, -0.52, 0.84), "elbow_r_pole": (-0.42, -0.20, 0.86), "racket_tip_dir": (0.64, -0.76, -0.10), "base_red_normal": (0.76, 0.64, 0.10), "racket_tilt_deg": (0.0, 46.0, 0.0)})),
+        (21, merge_cfg(READY, {"hips_offset": (-0.04, -0.04, -0.20), "hand_r": (-0.36, -0.44, 0.72), "elbow_r_pole": (-0.54, -0.08, 0.82), "racket_tip_dir": (0.28, -0.90, -0.34), "base_red_normal": (0.88, 0.42, 0.10), "racket_tilt_deg": (0.0, 40.0, 0.0)})),
         (28, READY),
     ]))
-
-    # 20. push_short: step right foot in, compact delicate open-blade touch near net
     specs.append(("push_short", 22, [
         (0, READY),
-        (6, merge_cfg(READY, {
-            "hips_offset": (-0.02, -0.08, -0.15),
-            "hips_rot": (18.0, 8.0, 0.0), "torso_rot": (24.0, 6.0, 0.0),
-            "foot_r": (-0.22, -0.10, 0.115), "foot_l": (0.24, 0.06, 0.115),
-            "hand_r": (-0.18, -0.44, 0.88), "elbow_r_pole": (-0.44, -0.10, 0.86),
-            "racket_tip_dir": (0.72, -0.68, 0.05),
-            "base_red_normal": (0.0, -1.0, 0.0),
-            "racket_tilt_deg": (0.0, -38.0, 0.0),
-        })),
-        (12, merge_cfg(READY, {
-            "hips_offset": (-0.02, -0.11, -0.16),
-            "hips_rot": (20.0, 4.0, 0.0), "torso_rot": (26.0, 4.0, 0.0),
-            "foot_r": (-0.22, -0.14, 0.115), "foot_l": (0.24, 0.06, 0.115),
-            "hand_r": (-0.16, -0.54, 0.85), "elbow_r_pole": (-0.44, -0.18, 0.84),
-            "racket_tip_dir": (0.72, -0.68, 0.0),
-            "base_red_normal": (0.0, -1.0, 0.0),
-            "racket_tilt_deg": (0.0, -40.0, 0.0),
-        })),
+        (6, merge_cfg(READY, {"hips_offset": (-0.02, -0.08, -0.15), "hips_rot": (18.0, 8.0, 0.0), "torso_rot": (24.0, 6.0, 0.0), "foot_r": (-0.22, -0.10, 0.115), "foot_l": (0.24, 0.06, 0.115), "hand_r": (-0.22, -0.44, 0.88), "elbow_r_pole": (-0.46, -0.10, 0.86), "racket_tip_dir": (-0.64, -0.76, 0.05), "base_red_normal": (0.76, -0.64, 0.06), "racket_tilt_deg": (0.0, -34.0, 0.0)})),
+        (12, merge_cfg(READY, {"hips_offset": (-0.02, -0.11, -0.16), "hips_rot": (20.0, 4.0, 0.0), "torso_rot": (26.0, 4.0, 0.0), "foot_r": (-0.22, -0.14, 0.115), "foot_l": (0.24, 0.06, 0.115), "hand_r": (-0.20, -0.54, 0.85), "elbow_r_pole": (-0.46, -0.18, 0.84), "racket_tip_dir": (-0.64, -0.76, 0.0), "base_red_normal": (0.76, -0.64, 0.06), "racket_tilt_deg": (0.0, -38.0, 0.0)})),
         (22, READY),
     ]))
-
-    # 21. push_long: deep aggressive forward knife push with open backspin blade
     specs.append(("push_long", 24, [
         (0, READY),
-        (6, merge_cfg(READY, {
-            "hips_offset": (-0.03, -0.05, -0.15),
-            "hips_rot": (18.0, 14.0, 0.0), "torso_rot": (24.0, 12.0, 0.0),
-            "foot_r": (-0.24, -0.06, 0.115), "foot_l": (0.24, 0.06, 0.115),
-            "hand_r": (-0.26, -0.34, 0.92), "elbow_r_pole": (-0.50, 0.02, 0.88),
-            "racket_tip_dir": (0.64, -0.76, 0.06),
-            "base_red_normal": (0.0, -1.0, 0.0),
-            "racket_tilt_deg": (0.0, -44.0, 0.0),
-        })),
-        (13, merge_cfg(READY, {
-            "hips_offset": (0.0, -0.16, -0.18),
-            "hips_rot": (22.0, -6.0, 0.0), "torso_rot": (28.0, -6.0, 0.0),
-            "foot_r": (-0.22, -0.20, 0.115), "foot_l": (0.24, 0.08, 0.115),
-            "hand_r": (-0.12, -0.68, 0.82), "elbow_r_pole": (-0.44, -0.26, 0.82),
-            "racket_tip_dir": (0.58, -0.80, -0.06),
-            "base_red_normal": (0.0, -1.0, 0.0),
-            "racket_tilt_deg": (0.0, -48.0, 0.0),
-        })),
+        (6, merge_cfg(READY, {"hips_offset": (-0.03, -0.05, -0.15), "hips_rot": (18.0, 14.0, 0.0), "torso_rot": (24.0, 12.0, 0.0), "foot_r": (-0.24, -0.06, 0.115), "foot_l": (0.24, 0.06, 0.115), "hand_r": (-0.28, -0.34, 0.92), "elbow_r_pole": (-0.52, 0.02, 0.88), "racket_tip_dir": (-0.70, -0.70, 0.06), "base_red_normal": (0.70, -0.70, 0.06), "racket_tilt_deg": (0.0, -40.0, 0.0)})),
+        (13, merge_cfg(READY, {"hips_offset": (0.0, -0.16, -0.18), "hips_rot": (22.0, -6.0, 0.0), "torso_rot": (28.0, -6.0, 0.0), "foot_r": (-0.22, -0.20, 0.115), "foot_l": (0.24, 0.08, 0.115), "hand_r": (-0.18, -0.68, 0.82), "elbow_r_pole": (-0.48, -0.26, 0.82), "racket_tip_dir": (-0.64, -0.76, -0.06), "base_red_normal": (0.76, -0.64, 0.06), "racket_tilt_deg": (0.0, -44.0, 0.0)})),
         (24, READY),
     ]))
-
-    # 22. serve_toss_stroke: left-hand vertical ball toss + right-hand pendulum/under-cut stroke
     specs.append(("serve_toss_stroke", 36, [
-        (0, merge_cfg(READY, {
-            "hips_rot": (12.0, 40.0, 0.0), "torso_rot": (18.0, 26.0, 0.0),
-            "hand_l": (0.02, -0.44, 0.90), "elbow_l_pole": (0.34, -0.12, 0.86),
-            "hand_l_dir": (0.0, -1.0, 0.0), "hand_l_palm": (0.0, 0.0, 1.0), "finger_curl_l": 4.0,
-            "hand_r": (-0.40, -0.16, 0.92), "elbow_r_pole": (-0.54, 0.18, 0.90),
-            "racket_tip_dir": (0.45, -0.88, -0.12),
-            "racket_tilt_deg": (16.0, -32.0, 0.0),
-        })),
-        (10, merge_cfg(READY, {
-            "hips_offset": (0.0, 0.02, -0.05),
-            "hips_rot": (8.0, 44.0, 0.0), "torso_rot": (10.0, 28.0, 0.0),
-            "head_look": (0.0, -0.88, 0.45),
-            "hand_l": (0.04, -0.48, 1.38), "elbow_l_pole": (0.34, -0.20, 1.05),
-            "hand_l_dir": (0.0, -0.8, 0.6), "hand_l_palm": (0.0, 0.0, 1.0), "finger_curl_l": 2.0,
-            "hand_r": (-0.52, 0.04, 1.08), "elbow_r_pole": (-0.62, 0.28, 0.98),
-            "racket_tip_dir": (0.18, -0.92, 0.34),
-            "racket_tilt_deg": (20.0, -36.0, 0.0),
-        })),
-        (20, merge_cfg(READY, {
-            "hips_offset": (0.02, -0.04, -0.13),
-            "hips_rot": (14.0, 10.0, 0.0), "torso_rot": (20.0, 4.0, 0.0),
-            "hand_l": (0.28, -0.26, 0.96),
-            "hand_r": (-0.18, -0.50, 0.88), "elbow_r_pole": (-0.46, -0.10, 0.86),
-            "racket_tip_dir": (0.64, -0.74, -0.18),
-            "racket_tilt_deg": (26.0, -34.0, 0.0),
-        })),
-        (28, merge_cfg(READY, {
-            "hips_rot": (12.0, 0.0, 0.0), "torso_rot": (16.0, -4.0, 0.0),
-            "hand_r": (0.02, -0.46, 1.04),
-            "racket_tip_dir": (0.72, -0.66, 0.18),
-            "racket_tilt_deg": (10.0, -10.0, 0.0),
-        })),
+        (0, merge_cfg(READY, {"hips_rot": (12.0, 40.0, 0.0), "torso_rot": (18.0, 26.0, 0.0), "hand_l": (0.02, -0.44, 0.90), "elbow_l_pole": (0.34, -0.12, 0.86), "hand_l_dir": (0.0, -1.0, 0.0), "hand_l_palm": (0.0, 0.0, 1.0), "finger_curl_l": 4.0, "hand_r": (-0.40, -0.16, 0.92), "elbow_r_pole": (-0.54, 0.18, 0.90), "racket_tip_dir": (-0.60, -0.78, -0.12), "base_red_normal": (0.78, -0.60, 0.08), "racket_tilt_deg": (16.0, -32.0, 0.0)})),
+        (10, merge_cfg(READY, {"hips_offset": (0.0, 0.02, -0.05), "hips_rot": (8.0, 44.0, 0.0), "torso_rot": (10.0, 28.0, 0.0), "head_look": (0.0, -0.88, 0.45), "hand_l": (0.04, -0.48, 1.38), "elbow_l_pole": (0.34, -0.20, 1.05), "hand_l_dir": (0.0, -0.8, 0.6), "hand_l_palm": (0.0, 0.0, 1.0), "finger_curl_l": 2.0, "hand_r": (-0.52, 0.04, 1.08), "elbow_r_pole": (-0.62, 0.28, 0.98), "racket_tip_dir": (-0.68, -0.66, 0.30), "base_red_normal": (0.66, -0.68, 0.12), "racket_tilt_deg": (20.0, -36.0, 0.0)})),
+        (20, merge_cfg(READY, {"hips_offset": (0.02, -0.04, -0.13), "hips_rot": (14.0, 10.0, 0.0), "torso_rot": (20.0, 4.0, 0.0), "hand_l": (0.28, -0.26, 0.96), "hand_r": (-0.18, -0.50, 0.88), "elbow_r_pole": (-0.46, -0.10, 0.86), "racket_tip_dir": (-0.54, -0.82, -0.18), "base_red_normal": (0.82, -0.54, 0.08), "racket_tilt_deg": (26.0, -34.0, 0.0)})),
+        (28, merge_cfg(READY, {"hips_rot": (12.0, 0.0, 0.0), "torso_rot": (16.0, -4.0, 0.0), "hand_r": (0.02, -0.46, 1.04), "racket_tip_dir": (-0.36, -0.90, 0.18), "base_red_normal": (0.90, -0.36, 0.08), "racket_tilt_deg": (10.0, -10.0, 0.0)})),
         (36, READY),
     ]))
-
-    # 23. off_balance_stumble: heavy Balance recoil / pop-up stagger
     specs.append(("off_balance_stumble", 26, [
         (0, READY),
-        (8, merge_cfg(READY, {
-            "hips_offset": (-0.10, 0.10, -0.14),
-            "hips_rot": (-6.0, 16.0, 16.0), "torso_rot": (-10.0, 12.0, 14.0),
-            "foot_r": (-0.34, 0.24, 0.115), "foot_l": (0.26, -0.14, 0.18),
-            "hand_r": (-0.44, -0.26, 1.18), "elbow_r_pole": (-0.58, 0.14, 0.96),
-            "racket_tip_dir": (0.20, -0.82, 0.54),
-            "racket_tilt_deg": (0.0, -34.0, 0.0),
-            "hand_l": (0.48, -0.14, 1.24), "elbow_l_pole": (0.52, 0.20, 1.02),
-        })),
-        (17, merge_cfg(READY, {
-            "hips_offset": (-0.04, 0.04, -0.12),
-            "hips_rot": (4.0, 10.0, 6.0), "torso_rot": (10.0, 8.0, 6.0),
-            "hand_r": (-0.30, -0.34, 1.02),
-        })),
+        (8, merge_cfg(READY, {"hips_offset": (-0.10, 0.10, -0.14), "hips_rot": (-6.0, 16.0, 16.0), "torso_rot": (-10.0, 12.0, 14.0), "foot_r": (-0.34, 0.24, 0.115), "foot_l": (0.26, -0.14, 0.18), "hand_r": (-0.44, -0.26, 1.18), "elbow_r_pole": (-0.58, 0.14, 0.96), "racket_tip_dir": (-0.64, -0.56, 0.52), "base_red_normal": (0.56, -0.64, 0.12), "racket_tilt_deg": (0.0, -34.0, 0.0), "hand_l": (0.48, -0.14, 1.24), "elbow_l_pole": (0.52, 0.20, 1.02)})),
+        (17, merge_cfg(READY, {"hips_offset": (-0.04, 0.04, -0.12), "hips_rot": (4.0, 10.0, 6.0), "torso_rot": (10.0, 8.0, 6.0), "hand_r": (-0.30, -0.34, 1.02)})),
         (26, READY),
     ]))
-
     return specs
 
 
@@ -1026,10 +952,8 @@ def bake_all_actions(arm_obj):
     if arm_obj.animation_data is None:
         arm_obj.animation_data_create()
 
-    specs = build_action_specs()
     created_actions = []
-
-    for name, frame_end, keyframes in specs:
+    for name, frame_end, keyframes in build_baseline_specs():
         action = bpy.data.actions.new(name=name)
         action.use_fake_user = True
         arm_obj.animation_data.action = action
@@ -1038,10 +962,7 @@ def bake_all_actions(arm_obj):
             bpy.context.scene.frame_set(frame)
             apply_athletic_pose(arm_obj, cfg)
             for pb in arm_obj.pose.bones:
-                if pb.rotation_mode == "QUATERNION":
-                    pb.keyframe_insert(data_path="rotation_quaternion", frame=frame)
-                else:
-                    pb.keyframe_insert(data_path="rotation_euler", frame=frame)
+                pb.keyframe_insert(data_path="rotation_quaternion", frame=frame)
                 if pb.name == "Hips":
                     pb.keyframe_insert(data_path="location", frame=frame)
 
@@ -1053,15 +974,26 @@ def bake_all_actions(arm_obj):
         track.mute = True
         created_actions.append(name)
 
+    # Retarget any MediaPipe .pose.json clips in MOCAP_DIR (overriding matching action names or adding new ones).
+    retargeted = []
+    if MOCAP_DIR and os.path.isdir(MOCAP_DIR):
+        for json_path in sorted(glob.glob(os.path.join(MOCAP_DIR, "*.pose.json"))):
+            act = retarget_mocap_clip(arm_obj, json_path)
+            if act:
+                retargeted.append(act)
+                if act not in created_actions:
+                    created_actions.append(act)
+
     arm_obj.animation_data.action = bpy.data.actions["idle_ready"]
     bpy.context.scene.frame_set(0)
     bpy.ops.object.mode_set(mode="OBJECT")
-    print(f"BAKED ACTIONS ({len(created_actions)}): {', '.join(created_actions)}")
+    print(f"BAKED ACTIONS ({len(created_actions)}, mocap_retargeted={len(retargeted)}): {', '.join(created_actions)}")
     return created_actions
 
 
 def export_assets(arm_obj):
     os.makedirs(os.path.dirname(OUT_GLB), exist_ok=True)
+    os.makedirs(os.path.dirname(OUT_BLEND), exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=OUT_BLEND)
 
     arm_obj.animation_data.action = None
@@ -1090,7 +1022,7 @@ def export_assets(arm_obj):
     print(f"EXPORTED GLB: {OUT_GLB} ({os.path.getsize(OUT_GLB)} bytes)")
 
 
-def render_verification_previews(arm_obj):
+def render_shakehand_previews(arm_obj):
     if not PREVIEW_DIR:
         return
     os.makedirs(PREVIEW_DIR, exist_ok=True)
@@ -1110,15 +1042,15 @@ def render_verification_previews(arm_obj):
     scene.collection.objects.link(key)
 
     fill_data = bpy.data.lights.new("FillLight", type="AREA")
-    fill_data.energy = 140.0
-    fill_data.size = 3.0
+    fill_data.energy = 160.0
+    fill_data.size = 2.5
     fill = bpy.data.objects.new("FillLight", fill_data)
-    fill.location = (-2.2, -2.5, 2.0)
+    fill.location = (1.5, -2.5, 1.8)
     fill.rotation_euler = (vec((0, 0, 1.0)) - fill.location).to_track_quat("-Z", "Y").to_euler()
     scene.collection.objects.link(fill)
 
     cam_data = bpy.data.cameras.new("PreviewCam")
-    cam_data.lens = 50.0
+    cam_data.lens = 65.0
     cam = bpy.data.objects.new("PreviewCam", cam_data)
     scene.collection.objects.link(cam)
     scene.camera = cam
@@ -1126,36 +1058,39 @@ def render_verification_previews(arm_obj):
     for track in arm_obj.animation_data.nla_tracks:
         track.mute = True
 
-    shots = [
-        ("01_idle_front", "idle_ready", 0, (-0.35, -2.75, 1.15), (0.0, 0.0, 0.90)),
-        ("02_grip_closeup", "idle_ready", 0, None, None),
-        ("03_fh_topspin_contact", "fh_drive_topspin", 13, (-1.65, -2.05, 1.18), (-0.10, -0.25, 0.95)),
-        ("04_fh_chop_contact", "fh_chop_backspin", 15, (-1.65, -2.05, 1.18), (-0.10, -0.25, 0.88)),
-        ("05_fh_sidespin_right", "fh_sidespin_right", 13, (-0.25, -2.65, 1.18), (-0.05, -0.25, 0.95)),
-        ("06_fh_sidespin_left", "fh_sidespin_left", 13, (-0.25, -2.65, 1.18), (-0.15, -0.25, 0.95)),
-        ("07_fh_smash_contact", "fh_smash", 11, (-1.75, -2.10, 1.32), (-0.05, -0.25, 1.08)),
-        ("08_dive_right", "dive_right", 8, (-0.45, -3.05, 1.15), (-0.35, -0.15, 0.72)),
+    arm_obj.animation_data.action = bpy.data.actions["idle_ready"]
+    scene.frame_set(0)
+    bpy.context.view_layer.update()
+
+    pb_grip = arm_obj.pose.bones["RacketGrip"]
+    g = arm_obj.matrix_world @ pb_grip.head
+    g_mat = (arm_obj.matrix_world.to_3x3() @ pb_grip.matrix.to_3x3())
+    gx = g_mat.col[0].normalized()
+    gy = g_mat.col[1].normalized()
+    gz = g_mat.col[2].normalized()
+    target_pt = g + gy * 0.06
+    grip_views = [
+        ("grip_01_forehand_red", target_pt + gz * 0.34 + gx * 0.10 - gy * 0.06, target_pt),
+        ("grip_02_backhand_black", target_pt - gz * 0.34 + gx * 0.10 - gy * 0.06, target_pt),
+        ("grip_03_palm_fingers", target_pt - gx * 0.30 + gz * 0.14 - gy * 0.08, g + gy * 0.03),
+        ("grip_04_top_forearm", target_pt + gx * 0.38 - gy * 0.06, target_pt),
     ]
-
-    for tag, act_name, frame, cam_loc, look_at in shots:
-        arm_obj.animation_data.action = bpy.data.actions[act_name]
-        scene.frame_set(frame)
-        bpy.context.view_layer.update()
-
-        if tag == "02_grip_closeup":
-            pb = arm_obj.pose.bones["RacketTilt"]
-            grip_world = arm_obj.matrix_world @ pb.head
-            cam.location = grip_world + vec((-0.34, -0.44, 0.24))
-            look_target = grip_world + vec((0.05, -0.06, 0.02))
-        else:
-            cam.location = vec(cam_loc)
-            look_target = vec(look_at)
-
-        cam.rotation_euler = (look_target - cam.location).to_track_quat("-Z", "Y").to_euler()
-        out_png = os.path.join(PREVIEW_DIR, f"preview_{tag}.png")
+    for tag, cloc, target in grip_views:
+        cam.location = cloc
+        cam.rotation_euler = (target - cloc).to_track_quat("-Z", "Y").to_euler()
+        out_png = os.path.join(PREVIEW_DIR, f"{tag}.png")
         scene.render.filepath = out_png
         bpy.ops.render.render(write_still=True)
         print(f"PREVIEW SAVED: {out_png}")
+
+    # Full-body ready view
+    cam_data.lens = 50.0
+    cam.location = vec((-0.35, -2.75, 1.15))
+    cam.rotation_euler = (vec((0.0, 0.0, 0.90)) - cam.location).to_track_quat("-Z", "Y").to_euler()
+    out_png = os.path.join(PREVIEW_DIR, "grip_05_fullbody_ready.png")
+    scene.render.filepath = out_png
+    bpy.ops.render.render(write_still=True)
+    print(f"PREVIEW SAVED: {out_png}")
 
 
 def main():
@@ -1167,7 +1102,7 @@ def main():
     attach_racket_to_rig(racket, arm_obj)
     bake_all_actions(arm_obj)
     export_assets(arm_obj)
-    render_verification_previews(arm_obj)
+    render_shakehand_previews(arm_obj)
 
 
 if __name__ == "__main__":
