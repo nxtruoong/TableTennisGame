@@ -28,6 +28,8 @@ func run_all() -> void:
 	_run_case("net_cord_topspin_climbs_over_while_backspin_rebounds", _test_net_cord_spin_climb_vs_rebound)
 	_run_case("legal_serve_solver_own_side_then_receiver_side_and_spin_variants", _test_legal_serve_solver_variants)
 	_run_case("rubber_profiles_differentiate_spin_speed_and_spin_reversal", _test_rubber_profiles)
+	_run_case("around_the_net_sidespin_hook_is_legal", _test_around_the_net_sidespin_hook)
+	_run_case("contact_phase_on_the_rise_apex_and_below_table_physics", _test_contact_phase_physics)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -833,4 +835,62 @@ func _test_rubber_profiles() -> bool:
 	side_hit_pips.rubber = pips
 	_assert_true(absf(ShotSolver.solve(side_hit_pips).incoming_spin_deflection.x) < absf(ShotSolver.solve(side_hit_all).incoming_spin_deflection.x) * 0.65,
 		"Long-Pips Chopper must be far less sensitive to incoming sidespin deflection")
+	return true
+
+
+func _test_around_the_net_sidespin_hook() -> bool:
+	var wide_hook: BallState = _make_ball(
+		Vector3(1.22, TableSpec.TABLE_HEIGHT + 0.06, 0.48),
+		Vector3(-1.30, 1.85, -5.6),
+		TableSpec.spin_for_travel_direction(140.0, -480.0, -1.0, -140.0)
+	)
+	var flight: Dictionary = BallPhysics.simulate_until_first_bounce(wide_hook, 1.5, TableSpec.FIXED_DT)
+	_assert_true(not flight["hit_net"] and flight["crossed_net"],
+		"Wide low sidespin hook passing outside net post must legally clear net without net hit")
+	_assert_true(flight["bounced_on_table"] and flight["bounced_side"] == TableSpec.CourtSide.OPPONENT,
+		"Around-the-net sidespin hook must curve back in and bounce legally on opponent side (land=%s)" % str(flight["landing_xz"]))
+	return true
+
+
+func _test_contact_phase_physics() -> bool:
+	var rise_req: ShotRequest = ShotRequest.new()
+	rise_req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.24, 1.12)
+	rise_req.target_xz = Vector2(0.0, -1.05)
+	rise_req.incoming_velocity = Vector3(0.0, 1.25, 8.5)
+	rise_req.mode = TableSpec.ShotMode.DRIVE
+	rise_req.topspin_input = 0.85
+	rise_req.stroke_speed = 0.82
+	rise_req.in_sweet_spot = true
+
+	var apex_req: ShotRequest = ShotRequest.new()
+	apex_req.contact_position = rise_req.contact_position
+	apex_req.target_xz = rise_req.target_xz
+	apex_req.incoming_velocity = Vector3(0.0, 0.05, 8.5)
+	apex_req.mode = rise_req.mode
+	apex_req.topspin_input = rise_req.topspin_input
+	apex_req.stroke_speed = rise_req.stroke_speed
+	apex_req.in_sweet_spot = true
+
+	var low_req: ShotRequest = ShotRequest.new()
+	low_req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT - 0.14, 1.38)
+	low_req.target_xz = rise_req.target_xz
+	low_req.incoming_velocity = Vector3(0.0, -1.40, 7.5)
+	low_req.mode = rise_req.mode
+	low_req.topspin_input = 0.90
+	low_req.stroke_speed = 0.82
+	low_req.in_sweet_spot = true
+
+	var rise_res: ShotResult = ShotSolver.solve(rise_req)
+	var apex_res: ShotResult = ShotSolver.solve(apex_req)
+	var low_res: ShotResult = ShotSolver.solve(low_req)
+
+	_assert_true(rise_res.contact_phase == ShotResult.ContactPhase.ON_THE_RISE, "Upward incoming ball must classify ON_THE_RISE")
+	_assert_true(apex_res.contact_phase == ShotResult.ContactPhase.AT_APEX, "Flat peak incoming ball must classify AT_APEX")
+	_assert_true(low_res.contact_phase == ShotResult.ContactPhase.BELOW_TABLE, "Sub-table contact must classify BELOW_TABLE")
+	_assert_true(rise_res.launch_velocity.length() > apex_res.launch_velocity.length() + 0.4,
+		"On-the-rise counter must launch faster than apex hit (rise=%.2f, apex=%.2f)" % [rise_res.launch_velocity.length(), apex_res.launch_velocity.length()])
+	_assert_true(low_res.launch_spin.length() > apex_res.launch_spin.length() * 1.05,
+		"Below-table under-loop must add heavy lifting brush spin (low=%.0f, apex=%.0f)" % [low_res.launch_spin.length(), apex_res.launch_spin.length()])
+	_assert_true(low_res.net_clearance > rise_res.net_clearance + 0.02,
+		"Below-table under-loop must lift with higher net safety clearance (low=%.3f, rise=%.3f)" % [low_res.net_clearance, rise_res.net_clearance])
 	return true

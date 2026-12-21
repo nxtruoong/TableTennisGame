@@ -18,6 +18,7 @@ func run_all() -> void:
 	_run_case("rally_stats_tracks_speed_spin_and_sweet_spot", _test_rally_stats)
 	_run_case("stroke_gesture_solver_swipes_chops_and_sidespin", _test_stroke_gesture_solver)
 	_run_case("drill_manager_falkenberg_lob_and_medal_ratings", _test_drill_manager)
+	_run_case("rally_rules_best_of_5_game_progression_and_server_alternation", _test_best_of_5_sets)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -406,4 +407,35 @@ func _test_drill_manager() -> bool:
 	var d2: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
 	_assert_true(d1.topspin_input < -0.70 and d2.contact_position.y > 1.15,
 		"Lob-Kill-Smash drill must alternate heavy chop and high lob")
+	return true
+
+
+func _test_best_of_5_sets() -> bool:
+	var rs: RallyState = RallyState.new()
+	rs.games_to_win = 3
+	rs.player_score = 10
+	rs.opponent_score = 8
+	rs.phase = RallyState.Phase.IN_RALLY
+
+	var win_ball: BallState = BallState.new()
+	win_ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	win_ball.bounces_opponent_side = 2
+	var evs: Array[CollisionEvent] = [CollisionEvent.new(TableSpec.ContactType.TABLE_SURFACE, TableSpec.CourtSide.OPPONENT, Vector3(0.0, 0.78, -0.8), 0.5)]
+
+	rs = RallyRules.evaluate_ball_events(rs, win_ball, evs)
+	_assert_true(rs.phase == RallyState.Phase.GAME_OVER and rs.player_games == 1,
+		"Winning Game 1 in Best-of-5 must enter GAME_OVER with player_games=1")
+	rs = RallyRules.prepare_next_point(rs)
+	_assert_true(rs.phase == RallyState.Phase.WAITING_SERVE and rs.player_score == 0 and rs.opponent_score == 0,
+		"prepare_next_point after GAME_OVER must reset game scores to 0-0")
+	_assert_true(rs.server == TableSpec.CourtSide.OPPONENT,
+		"Opening server must alternate to OPPONENT for Game 2")
+
+	rs.player_games = 2
+	rs.player_score = 10
+	rs.opponent_score = 5
+	rs.phase = RallyState.Phase.IN_RALLY
+	rs = RallyRules.evaluate_ball_events(rs, win_ball, evs)
+	_assert_true(rs.phase == RallyState.Phase.MATCH_OVER and rs.player_games == 3 and rs.winner == TableSpec.CourtSide.PLAYER,
+		"Winning 3rd game must conclude Best-of-5 match with PLAYER winner")
 	return true

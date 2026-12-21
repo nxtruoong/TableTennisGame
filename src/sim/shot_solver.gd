@@ -60,6 +60,23 @@ static func solve(request: ShotRequest) -> ShotResult:
 	var min_clearance: float = maxf(0.025, float(profile["min_clearance"]) + rub.net_clearance_bias)
 	result.spin_transfer_bonus = profile["spin_transfer_bonus"]
 
+	var phase: ShotResult.ContactPhase = _classify_contact_phase(request.contact_position.y, request.incoming_velocity)
+	result.contact_phase = phase
+	var phase_timing_mult: float = 1.0
+	if phase == ShotResult.ContactPhase.BELOW_TABLE:
+		min_clearance += 0.075
+		desired_speed *= 0.90
+		if request.mode == TableSpec.ShotMode.DRIVE:
+			launch_spin *= 1.12
+		phase_timing_mult = 0.92
+	elif incoming_speed > 0.1:
+		if phase == ShotResult.ContactPhase.ON_THE_RISE:
+			desired_speed *= 1.08
+			min_clearance = maxf(0.028, min_clearance - 0.012)
+			phase_timing_mult = 0.88
+		elif phase == ShotResult.ContactPhase.AT_APEX:
+			phase_timing_mult = 1.12
+
 	if (
 		rub.spin_reversal > 0.0
 		and (request.mode == TableSpec.ShotMode.CHOP or request.mode == TableSpec.ShotMode.PUSH)
@@ -78,7 +95,7 @@ static func solve(request: ShotRequest) -> ShotResult:
 		dir_z
 	)
 
-	var timing_scale: float = rub.timing_window_mult
+	var timing_scale: float = rub.timing_window_mult * phase_timing_mult
 	if request.in_sweet_spot:
 		timing_scale *= _SWEET_SPOT_WINDOW_MULT
 	if request.sidestep_tilted:
@@ -574,3 +591,13 @@ static func _classify_quality(
 	if in_sweet_spot and absf(timing_error) <= sweet_window:
 		return TableSpec.ShotQuality.SWEET_SPOT
 	return TableSpec.ShotQuality.CLEAN
+
+
+static func _classify_contact_phase(contact_y: float, incoming_vel: Vector3) -> ShotResult.ContactPhase:
+	if contact_y < TableSpec.TABLE_HEIGHT:
+		return ShotResult.ContactPhase.BELOW_TABLE
+	if incoming_vel.y > 0.40:
+		return ShotResult.ContactPhase.ON_THE_RISE
+	if incoming_vel.y < -0.45:
+		return ShotResult.ContactPhase.FALLING
+	return ShotResult.ContactPhase.AT_APEX

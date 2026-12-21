@@ -105,6 +105,11 @@ static func prepare_next_point(state: RallyState) -> RallyState:
 	var next: RallyState = state.duplicate_state()
 	if next.phase == RallyState.Phase.MATCH_OVER:
 		return next
+	if next.phase == RallyState.Phase.GAME_OVER:
+		next.player_score = 0
+		next.opponent_score = 0
+		next.game_first_server = _other_side(next.game_first_server)
+		next.server = next.game_first_server
 	next.phase = RallyState.Phase.WAITING_SERVE
 	next.rally_hits = 0
 	return next
@@ -136,8 +141,17 @@ static func _award_point(state: RallyState, point_winner: TableSpec.CourtSide, r
 
 	var lead: int = absf(next.player_score - next.opponent_score) as int
 	if (next.player_score >= WIN_SCORE or next.opponent_score >= WIN_SCORE) and lead >= 2:
-		next.phase = RallyState.Phase.MATCH_OVER
-		next.winner = TableSpec.CourtSide.PLAYER if next.player_score > next.opponent_score else TableSpec.CourtSide.OPPONENT
+		var game_winner: TableSpec.CourtSide = TableSpec.CourtSide.PLAYER if next.player_score > next.opponent_score else TableSpec.CourtSide.OPPONENT
+		if game_winner == TableSpec.CourtSide.PLAYER:
+			next.player_games += 1
+		else:
+			next.opponent_games += 1
+		if next.player_games >= next.games_to_win or next.opponent_games >= next.games_to_win:
+			next.phase = RallyState.Phase.MATCH_OVER
+			next.winner = game_winner
+		else:
+			next.phase = RallyState.Phase.GAME_OVER
+			next.last_point_reason = "%s won Game (%d-%d)!" % [TableSpec.CourtSide.keys()[game_winner], next.player_score, next.opponent_score]
 	else:
 		next.phase = RallyState.Phase.POINT_OVER
 	return next
