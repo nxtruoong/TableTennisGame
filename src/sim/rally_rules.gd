@@ -1,0 +1,123 @@
+class_name RallyRules
+extends RefCounted
+
+const WIN_SCORE: int = 11
+const DEUCE_THRESHOLD: int = 10
+const FOCUS_DRAIN_PER_SEC: float = 0.28
+const FOCUS_GAIN_SWEET: float = 0.22
+const FOCUS_GAIN_CLEAN: float = 0.11
+const FOCUS_GAIN_OTHER: float = 0.04
+
+
+static func begin_rally(state: RallyState) -> RallyState:
+	var next: RallyState = state.duplicate_state()
+	if next.phase == RallyState.Phase.MATCH_OVER:
+		return next
+	next.phase = RallyState.Phase.IN_RALLY
+	next.rally_hits = 1
+	next.last_point_reason = ""
+	return next
+
+
+static func on_shot_hit(state: RallyState, striker: TableSpec.CourtSide, quality: TableSpec.ShotQuality) -> RallyState:
+	var next: RallyState = state.duplicate_state()
+	next.rally_hits += 1
+	if striker == TableSpec.CourtSide.PLAYER:
+		match quality:
+			TableSpec.ShotQuality.SWEET_SPOT:
+				next.focus_meter = minf(1.0, next.focus_meter + FOCUS_GAIN_SWEET)
+			TableSpec.ShotQuality.CLEAN:
+				next.focus_meter = minf(1.0, next.focus_meter + FOCUS_GAIN_CLEAN)
+			_:
+				next.focus_meter = minf(1.0, next.focus_meter + FOCUS_GAIN_OTHER)
+	return next
+
+
+static func step_focus(state: RallyState, focus_active: bool, dt: float) -> RallyState:
+	var next: RallyState = state.duplicate_state()
+	if focus_active and dt > 0.0:
+		next.focus_meter = maxf(0.0, next.focus_meter - FOCUS_DRAIN_PER_SEC * dt)
+	return next
+
+
+static func evaluate_ball_events(state: RallyState, ball: BallState, events: Array[CollisionEvent]) -> RallyState:
+	if state.phase != RallyState.Phase.IN_RALLY:
+		return state.duplicate_state()
+
+	var striker: TableSpec.CourtSide = ball.last_hit_by
+	var receiver: TableSpec.CourtSide = _other_side(striker)
+
+	for ev: CollisionEvent in events:
+		if ev.contact_type == TableSpec.ContactType.TABLE_SURFACE or ev.contact_type == TableSpec.ContactType.TABLE_EDGE:
+			if ev.side == striker and state.rally_hits > 1:
+				return _award_point(state, receiver, "Hit own side")
+			if ev.side == receiver:
+				var receiver_bounces: int = (
+					ball.bounces_opponent_side
+					if receiver == TableSpec.CourtSide.OPPONENT
+					else ball.bounces_player_side
+				)
+				if receiver_bounces >= 2:
+					return _award_point(state, striker, "Double bounce winner")
+
+		elif ev.contact_type == TableSpec.ContactType.FLOOR:
+			var receiver_bounces: int = (
+				ball.bounces_opponent_side
+				if receiver == TableSpec.CourtSide.OPPONENT
+				else ball.bounces_player_side
+			)
+			if receiver_bounces >= 1:
+				return _award_point(state, striker, "Clean winner past receiver")
+			return _award_point(state, receiver, "Shot missed table")
+
+	if ball.position.length() > 5.2:
+		var receiver_bounces: int = (
+			ball.bounces_opponent_side
+			if receiver == TableSpec.CourtSide.OPPONENT
+			else ball.bounces_player_side
+		)
+		if receiver_bounces >= 1:
+			return _award_point(state, striker, "Ball flew past receiver")
+		return _award_point(state, receiver, "Shot out long")
+
+	return state.duplicate_state()
+
+
+static func prepare_next_point(state: RallyState) -> RallyState:
+	var next: RallyState = state.duplicate_state()
+	if next.phase == RallyState.Phase.MATCH_OVER:
+		return next
+	next.phase = RallyState.Phase.WAITING_SERVE
+	next.rally_hits = 0
+	return next
+
+
+static func _award_point(state: RallyState, point_winner: TableSpec.CourtSide, reason: String) -> RallyState:
+	var next: RallyState = state.duplicate_state()
+	if point_winner == TableSpec.CourtSide.PLAYER:
+		next.player_score += 1
+	elif point_winner == TableSpec.CourtSide.OPPONENT:
+		next.opponent_score += 1
+	next.last_point_winner = point_winner
+	next.last_point_reason = reason
+
+	var total_pts: int = next.player_score + next.opponent_score
+	var in_deuce: bool = next.player_score >= DEUCE_THRESHOLD and next.opponent_score >= DEUCE_THRESHOLD
+	if in_deuce:
+		next.server = _other_side(next.server)
+	elif total_pts % 2 == 0:
+		next.server = _other_side(next.server)
+
+	var lead: int = absf(next.player_score - next.opponent_score) as int
+	if (next.player_score >= WIN_SCORE or next.opponent_score >= WIN_SCORE) and lead >= 2:
+		next.phase = RallyState.Phase.MATCH_OVER
+		next.winner = TableSpec.CourtSide.PLAYER if next.player_score > next.opponent_score else TableSpec.CourtSide.OPPONENT
+	else:
+		next.phase = RallyState.Phase.POINT_OVER
+	return next
+
+
+static func _other_side(s: TableSpec.CourtSide) -> TableSpec.CourtSide:
+	if s == TableSpec.CourtSide.PLAYER:
+		return TableSpec.CourtSide.OPPONENT
+	return TableSpec.CourtSide.PLAYER
