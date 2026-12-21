@@ -23,6 +23,7 @@ func run_all() -> void:
 	_run_case("court_effects_ball_shadow_bounce_ripple_and_net_vibe", _test_court_effects)
 	_run_case("court_scoreboard_syncs_score_server_and_deuce", _test_court_scoreboard)
 	_run_case("court_callouts_spawns_rises_fades_and_respects_hardcore", _test_court_callouts)
+	_run_case("spin_aura_describes_shot_and_spin_for_all_shot_types", _test_spin_aura_describe_shot_and_spin)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -289,9 +290,9 @@ func _test_player_rig_controller_syncs_footwork() -> bool:
 	var controller: PlayerRigController = PlayerRigController.new()
 	var fw: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
 	fw.position_xz = Vector2(0.45, 1.85)
-	fw.tier = PlayerFootworkState.Tier.SIDESTEP
+	fw.tier = PlayerFootworkState.Tier.NORMAL_STEP
 	fw.body_lean_deg = Vector2(10.0, 20.0)
-	fw.recommended_action = &"sidestep_right"
+	fw.recommended_action = &"walk_right"
 
 	for _i: int in range(12):
 		controller.sync_footwork(fw, 0.05)
@@ -300,8 +301,18 @@ func _test_player_rig_controller_syncs_footwork() -> bool:
 		"sync_footwork must smoothly track footwork XZ position")
 	_assert_true(controller.rotation.x > 0.02 and controller.rotation.z > 0.05,
 		"Forward+right lean must tilt forward (+x) and into right turn (+z), got (%.3f, %.3f)" % [controller.rotation.x, controller.rotation.z])
-	_assert_true(controller.get_current_action() == &"sidestep_right",
-		"sync_footwork must transition to sidestep_right, got %s" % String(controller.get_current_action()))
+	_assert_true(controller.get_current_action() == &"walk_right",
+		"sync_footwork must transition to walk_right, got %s" % String(controller.get_current_action()))
+
+	controller.play_action(&"serve_toss_stroke", 0.06, false, 0.44)
+	fw.position_xz = Vector2(0.75, 1.92)
+	fw.recommended_action = &"walk_right"
+	for _i: int in range(6):
+		controller.sync_footwork(fw, 0.05)
+	_assert_true(controller.get_current_action() == &"serve_toss_stroke",
+		"Serve toss action lock must hold serve_toss_stroke while player steps laterally")
+	_assert_true(controller.position.x > 0.65,
+		"Player rig position must continue tracking WASD movement during serve toss (x=%.2f)" % controller.position.x)
 
 	var req: ShotRequest = ShotRequest.new()
 	req.mode = TableSpec.ShotMode.DRIVE
@@ -357,15 +368,13 @@ func _test_strike_zone_visual_syncs() -> bool:
 		"Push Sweet Spot must widen horizontally to cover both wings (radii=%s)" % str(vis.get_sweet_spot_radii_xz()))
 
 	fw.stance = TableSpec.Stance.FOREHAND
-	fw.sidestep_tilt_timer = 0.30
-	fw.sidestep_tilt_dir = 1.0
-	var eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.50, 0.92, fw.position_xz.y - 0.50))
+	var eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.36, 0.92, fw.position_xz.y - 0.50))
 	vis.sync_state(fw, eval)
 
 	_assert_true(vis.position.is_equal_approx(Vector3(fw.position_xz.x, 0.0, fw.position_xz.y)),
 		"StrikeZoneVisual must track player XZ")
-	_assert_true(vis.get_sweet_spot_radius() > PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS + 0.08,
-		"Sidestep tilt must enlarge sweet spot radius visually, got %.2f" % vis.get_sweet_spot_radius())
+	_assert_true(is_equal_approx(vis.get_sweet_spot_radius(), PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS),
+		"Forehand sweet spot radius must match BASE_SWEET_SPOT_RADIUS, got %.2f" % vis.get_sweet_spot_radius())
 
 	fw.tier = PlayerFootworkState.Tier.DIVE
 	fw.balance = 0.25
@@ -389,21 +398,34 @@ func _test_game_config_speed_levels() -> bool:
 		"Speed level 1 must map to MIN_TIME_SCALE")
 	_assert_true(is_equal_approx(GameConfig.time_scale_for_level(10), GameConfig.MAX_TIME_SCALE),
 		"Speed level 10 must map to MAX_TIME_SCALE")
+	_assert_true(cfg.move_speed_level == GameConfig.DEFAULT_MOVE_SPEED_LEVEL and absf(cfg.move_speed_scale() - 1.10) < 0.005,
+		"Default move speed level 6 must map to 1.10x, got %.3f" % cfg.move_speed_scale())
+	_assert_true(cfg.topspin_speed_level == 4 and absf(cfg.shot_speed_scale(GameConfig.ShotSpeedCategory.TOPSPIN) - 0.76) < 0.005,
+		"Default topspin speed must be calmer at level 4 (0.76x), got lvl=%d (%.3f)" % [cfg.topspin_speed_level, cfg.shot_speed_scale(GameConfig.ShotSpeedCategory.TOPSPIN)])
+
 	var prev_spd: float = 0.0
+	var prev_move: float = 0.0
 	var prev_sens: float = 0.0
+	var prev_shot: float = 0.0
 	var prev_win: float = 9.0
 	var prev_rise: float = 9.0
 	for lvl: int in range(1, 11):
 		var sc: float = GameConfig.time_scale_for_level(lvl)
+		var mv: float = GameConfig.move_speed_scale_for_level(lvl)
 		var sens: float = GameConfig.swipe_sensitivity_scale_for_level(lvl)
+		var sh: float = GameConfig.shot_speed_scale_for_level(lvl)
 		var win: float = GameConfig.timing_window_scale_for_level(lvl)
 		var rise: float = GameConfig.early_rise_timing_mult_for_level(lvl)
 		_assert_true(sc > prev_spd, "Game speed scale must increase monotonically at level %d" % lvl)
+		_assert_true(mv > prev_move, "Move speed scale must increase monotonically at level %d" % lvl)
 		_assert_true(sens > prev_sens, "Swipe sensitivity scale must increase monotonically at level %d" % lvl)
+		_assert_true(sh > prev_shot, "Shot ball speed scale must increase monotonically at level %d" % lvl)
 		_assert_true(win < prev_win, "Timing window scale must tighten monotonically at level %d" % lvl)
 		_assert_true(rise < prev_rise, "Early rise timing mult must tighten monotonically at level %d" % lvl)
 		prev_spd = sc
+		prev_move = mv
 		prev_sens = sens
+		prev_shot = sh
 		prev_win = win
 		prev_rise = rise
 	_assert_true(absf(cfg.swipe_sensitivity_scale() - 1.05) < 0.01,
@@ -413,12 +435,57 @@ func _test_game_config_speed_levels() -> bool:
 	_assert_true(cfg.set_speed_level(-5) == 1 and cfg.set_speed_level(42) == 10,
 		"set_speed_level must clamp strictly to 1..10")
 	_assert_true(cfg.adjust_speed_level(-3) == 7, "adjust_speed_level(-3) from 10 must yield 7")
+	_assert_true(cfg.set_move_speed_level(-2) == 1 and cfg.set_move_speed_level(99) == 10,
+		"set_move_speed_level must clamp strictly to 1..10")
+	_assert_true(cfg.adjust_move_speed_level(-4) == 6, "adjust_move_speed_level(-4) from 10 must yield 6")
 	_assert_true(cfg.set_swipe_sensitivity_level(-2) == 1 and cfg.set_swipe_sensitivity_level(99) == 10,
 		"set_swipe_sensitivity_level must clamp strictly to 1..10")
 	_assert_true(cfg.adjust_swipe_sensitivity_level(-4) == 6, "adjust_swipe_sensitivity_level(-4) from 10 must yield 6")
 	_assert_true(cfg.set_timing_strictness_level(0) == 1 and cfg.set_timing_strictness_level(20) == 10,
 		"set_timing_strictness_level must clamp strictly to 1..10")
 	_assert_true(cfg.adjust_timing_strictness_level(-2) == 8, "adjust_timing_strictness_level(-2) from 10 must yield 8")
+
+	cfg.set_shot_speed_level(GameConfig.ShotSpeedCategory.TOPSPIN, 2)
+	cfg.set_shot_speed_level(GameConfig.ShotSpeedCategory.SIDESPIN, 4)
+	cfg.set_shot_speed_level(GameConfig.ShotSpeedCategory.CHOP, 5)
+	cfg.set_shot_speed_level(GameConfig.ShotSpeedCategory.PUSH, 7)
+	cfg.set_shot_speed_level(GameConfig.ShotSpeedCategory.FLAT_SMASH, 9)
+	cfg.set_shot_speed_level(GameConfig.ShotSpeedCategory.SERVE, 10)
+
+	var req_top: ShotRequest = ShotRequest.new()
+	req_top.mode = TableSpec.ShotMode.DRIVE
+	req_top.topspin_input = 0.90
+	req_top.sidespin_input = 0.20
+	var req_side: ShotRequest = ShotRequest.new()
+	req_side.mode = TableSpec.ShotMode.DRIVE
+	req_side.topspin_input = 0.20
+	req_side.sidespin_input = -0.90
+	var req_chop: ShotRequest = ShotRequest.new()
+	req_chop.mode = TableSpec.ShotMode.CHOP
+	var req_push: ShotRequest = ShotRequest.new()
+	req_push.mode = TableSpec.ShotMode.PUSH
+	var req_flat: ShotRequest = ShotRequest.new()
+	req_flat.mode = TableSpec.ShotMode.FLAT_HIT
+
+	_assert_true(is_equal_approx(cfg.ball_speed_mult_for_request(req_top, false), GameConfig.shot_speed_scale_for_level(2)),
+		"Topspin Drive must route to TOPSPIN speed dial")
+	_assert_true(is_equal_approx(cfg.ball_speed_mult_for_request(req_side, false), GameConfig.shot_speed_scale_for_level(4)),
+		"Sidespin-dominant Drive must route to SIDESPIN speed dial")
+	_assert_true(is_equal_approx(cfg.ball_speed_mult_for_request(req_chop, false), GameConfig.shot_speed_scale_for_level(5)),
+		"CHOP must route to CHOP speed dial")
+	_assert_true(is_equal_approx(cfg.ball_speed_mult_for_request(req_push, false), GameConfig.shot_speed_scale_for_level(7)),
+		"PUSH must route to PUSH speed dial")
+	_assert_true(is_equal_approx(cfg.ball_speed_mult_for_request(req_flat, false), GameConfig.shot_speed_scale_for_level(9)),
+		"FLAT_HIT must route to FLAT_SMASH speed dial")
+	_assert_true(is_equal_approx(cfg.ball_speed_mult_for_request(req_top, true), GameConfig.shot_speed_scale_for_level(10)),
+		"Serve must route to SERVE speed dial regardless of mode")
+
+	cfg.reset_defaults()
+	_assert_true(cfg.speed_level == GameConfig.DEFAULT_SPEED_LEVEL
+		and cfg.move_speed_level == GameConfig.DEFAULT_MOVE_SPEED_LEVEL
+		and cfg.topspin_speed_level == GameConfig.DEFAULT_TOPSPIN_SPEED_LEVEL
+		and cfg.serve_speed_level == GameConfig.DEFAULT_SERVE_SPEED_LEVEL,
+		"reset_defaults must restore all 10 config levels cleanly")
 	return true
 
 
@@ -496,4 +563,61 @@ func _test_court_callouts() -> bool:
 	co.spawn("BLOCKED", Vector3.ZERO, Color.RED)
 	_assert_true(not (co._slots[1]["label"] as Label3D).visible, "Hardcore mode disable must suppress callouts")
 	co.free()
+	return true
+
+
+func _test_spin_aura_describe_shot_and_spin() -> bool:
+	var req_drive: ShotRequest = ShotRequest.new()
+	req_drive.striker = TableSpec.CourtSide.OPPONENT
+	req_drive.mode = TableSpec.ShotMode.DRIVE
+	req_drive.topspin_input = 0.90
+	req_drive.sidespin_input = 0.95
+	req_drive.stroke_speed = 0.72
+	var res_drive: ShotResult = ShotSolver.solve(req_drive)
+	var d_drive: Dictionary = SpinAura.describe_shot_and_spin(req_drive, res_drive, false)
+	_assert_true(String(d_drive["shot_label"]) == "DRIVE" and String(d_drive["spin_label"]) == "TOP + RIGHT SIDE",
+		"Compound topspin + right sidespin drive must report DRIVE | TOP + RIGHT SIDE, got %s" % String(d_drive["callout"]))
+
+	var req_chop: ShotRequest = ShotRequest.new()
+	req_chop.striker = TableSpec.CourtSide.OPPONENT
+	req_chop.mode = TableSpec.ShotMode.CHOP
+	req_chop.topspin_input = -1.0
+	req_chop.stroke_speed = 0.80
+	var res_chop: ShotResult = ShotSolver.solve(req_chop)
+	var d_chop: Dictionary = SpinAura.describe_shot_and_spin(req_chop, res_chop, false)
+	_assert_true(String(d_chop["callout"]) == "CHOP | HEAVY BACKSPIN",
+		"Heavy chop must report CHOP | HEAVY BACKSPIN, got %s" % String(d_chop["callout"]))
+
+	var req_short_push: ShotRequest = ShotRequest.new()
+	req_short_push.striker = TableSpec.CourtSide.OPPONENT
+	req_short_push.mode = TableSpec.ShotMode.PUSH
+	req_short_push.topspin_input = -0.80
+	req_short_push.stroke_distance = 0.16
+	req_short_push.stroke_speed = 0.55
+	var res_short_push: ShotResult = ShotSolver.solve(req_short_push)
+	var d_push: Dictionary = SpinAura.describe_shot_and_spin(req_short_push, res_short_push, false)
+	_assert_true(String(d_push["shot_label"]) == "SHORT PUSH" and String(d_push["spin_label"]).contains("BACKSPIN"),
+		"Short push must report SHORT PUSH with BACKSPIN, got %s" % String(d_push["callout"]))
+
+	var req_smash: ShotRequest = ShotRequest.new()
+	req_smash.striker = TableSpec.CourtSide.OPPONENT
+	req_smash.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.44, -0.95)
+	req_smash.mode = TableSpec.ShotMode.FLAT_HIT
+	req_smash.stroke_speed = 0.90
+	var res_smash: ShotResult = ShotSolver.solve(req_smash)
+	var d_smash: Dictionary = SpinAura.describe_shot_and_spin(req_smash, res_smash, false)
+	_assert_true(String(d_smash["callout"]) == "KILL SMASH | NO SPIN / FLAT",
+		"High smash must report KILL SMASH | NO SPIN / FLAT, got %s" % String(d_smash["callout"]))
+
+	var req_srv: ShotRequest = ShotRequest.new()
+	req_srv.striker = TableSpec.CourtSide.OPPONENT
+	req_srv.mode = TableSpec.ShotMode.DRIVE
+	req_srv.topspin_input = 0.0
+	req_srv.sidespin_input = 0.95
+	req_srv.stroke_distance = 0.34
+	req_srv.stroke_speed = 0.80
+	var res_srv: ShotResult = ShotSolver.solve_serve(req_srv)
+	var d_srv: Dictionary = SpinAura.describe_shot_and_spin(req_srv, res_srv, true)
+	_assert_true(String(d_srv["callout"]) == "SERVE (PENDULUM) | RIGHT SIDE",
+		"Right-sidespin pendulum serve must report SERVE (PENDULUM) | RIGHT SIDE, got %s" % String(d_srv["callout"]))
 	return true

@@ -150,10 +150,6 @@ func sync_state(fw_state: PlayerFootworkState, eval: StrikeReachEval) -> void:
 		zone_fill = 0.20
 		zone_rim = 0.20
 		bar_color = Color(1.0, 0.72, 0.14, 0.92)
-	elif fw_state.sidestep_tilt_timer > 0.0:
-		zone_color = Color(0.98, 1.0, 0.98, 0.98)
-		zone_fill = 0.22
-		zone_rim = 0.22
 
 	_current_zone_color = zone_color
 	var zone_offset: Vector2 = eval.strike_zone_center_xz - fw_state.position_xz
@@ -186,10 +182,6 @@ func sync_state(fw_state: PlayerFootworkState, eval: StrikeReachEval) -> void:
 		sweet_color = Color(0.34, 1.0, 0.56, 1.0)
 		sweet_fill = 0.40
 		sweet_rim = 0.34
-	elif eval.sidestep_tilted:
-		sweet_color = Color(0.26, 1.0, 0.54, 0.98)
-		sweet_fill = 0.34
-		sweet_rim = 0.28
 
 	_current_sweet_color = sweet_color
 	_sweet_mat.set_shader_parameter("zone_color", sweet_color)

@@ -78,7 +78,12 @@ func _configure_animation_loops() -> void:
 		anim.loop_mode = Animation.LOOP_LINEAR if RacketTiltSolver.is_looping_action(anim_name) else Animation.LOOP_NONE
 
 
-func play_action(action_name: StringName, blend_time: float = 0.12, loop_override: bool = false) -> void:
+func play_action(
+	action_name: StringName,
+	blend_time: float = 0.12,
+	loop_override: bool = false,
+	lock_duration: float = 0.0
+) -> void:
 	_ensure_initialized()
 	if _animation_player == null or not _animation_player.has_animation(action_name):
 		return
@@ -91,6 +96,8 @@ func play_action(action_name: StringName, blend_time: float = 0.12, loop_overrid
 	_animation_player.play(action_name, maxf(blend_time, 0.0))
 	if should_restart:
 		_animation_player.seek(0.0, true)
+	if lock_duration > 0.0:
+		_stroke_lock_timer = maxf(_stroke_lock_timer, lock_duration)
 
 
 func play_shot(req: ShotRequest, res: ShotResult, is_backhand: bool = false) -> StringName:

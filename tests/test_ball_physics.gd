@@ -18,7 +18,8 @@ func run_all() -> void:
 	_run_case("net_mesh_and_net_cord", _test_net_mesh_and_net_cord)
 	_run_case("shot_solver_clean_drive_accuracy", _test_shot_solver_clean_drive_accuracy)
 	_run_case("shot_solver_short_vs_long_push", _test_shot_solver_short_vs_long_push)
-	_run_case("shot_solver_sweet_spot_and_sidestep_bonus", _test_shot_solver_sweet_spot_and_sidestep_bonus)
+	_run_case("shot_solver_sweet_spot_bonus", _test_shot_solver_sweet_spot_bonus)
+	_run_case("shot_solver_ball_speed_mult_scaling", _test_shot_solver_ball_speed_mult_scaling)
 	_run_case("shot_solver_error_physics_and_smash", _test_shot_solver_error_physics_and_smash)
 	_run_case("fast_topspin_vs_flat_vs_backspin_bounce", _test_fast_topspin_vs_flat_vs_backspin_bounce)
 	_run_case("corkscrew_sidespin_table_bounce_kick", _test_corkscrew_sidespin_table_bounce_kick)
@@ -341,7 +342,7 @@ func _test_shot_solver_short_vs_long_push() -> bool:
 	return true
 
 
-func _test_shot_solver_sweet_spot_and_sidestep_bonus() -> bool:
+func _test_shot_solver_sweet_spot_bonus() -> bool:
 	var base_drive: ShotRequest = ShotRequest.new()
 	base_drive.contact_position = Vector3(0.10, 0.98, 1.15)
 	base_drive.target_xz = Vector2(0.0, -0.95)
@@ -360,12 +361,11 @@ func _test_shot_solver_sweet_spot_and_sidestep_bonus() -> bool:
 	sweet_drive.stroke_speed = base_drive.stroke_speed
 	sweet_drive.balance = 1.0
 	sweet_drive.in_sweet_spot = true
-	sweet_drive.sidestep_tilted = true
 
 	var base_drive_res: ShotResult = ShotSolver.solve(base_drive)
 	var sweet_drive_res: ShotResult = ShotSolver.solve(sweet_drive)
-	_assert_true(sweet_drive_res.launch_velocity.length() > base_drive_res.launch_velocity.length() + 0.8,
-		"Sweet Spot + Sidestep should boost Drive launch speed (sweet=%.2f, base=%.2f)" % [sweet_drive_res.launch_velocity.length(), base_drive_res.launch_velocity.length()])
+	_assert_true(sweet_drive_res.launch_velocity.length() > base_drive_res.launch_velocity.length() + 0.6,
+		"Sweet Spot should boost Drive launch speed (sweet=%.2f, base=%.2f)" % [sweet_drive_res.launch_velocity.length(), base_drive_res.launch_velocity.length()])
 	_assert_true(sweet_drive_res.quality == TableSpec.ShotQuality.SWEET_SPOT, "Centered Sweet Spot Drive should report SWEET_SPOT quality")
 
 	var base_chop: ShotRequest = ShotRequest.new()
@@ -386,25 +386,111 @@ func _test_shot_solver_sweet_spot_and_sidestep_bonus() -> bool:
 	sweet_chop.stroke_speed = base_chop.stroke_speed
 	sweet_chop.balance = 1.0
 	sweet_chop.in_sweet_spot = true
-	sweet_chop.sidestep_tilted = true
 
 	var base_chop_res: ShotResult = ShotSolver.solve(base_chop)
 	var sweet_chop_res: ShotResult = ShotSolver.solve(sweet_chop)
-	_assert_true(sweet_chop_res.launch_spin.length() > base_chop_res.launch_spin.length() * 1.25,
-		"Sweet Spot + Sidestep should boost Chop spin (sweet=%.1f, base=%.1f)" % [sweet_chop_res.launch_spin.length(), base_chop_res.launch_spin.length()])
+	_assert_true(sweet_chop_res.launch_spin.length() > base_chop_res.launch_spin.length() * 1.15,
+		"Sweet Spot should boost Chop spin (sweet=%.1f, base=%.1f)" % [sweet_chop_res.launch_spin.length(), base_chop_res.launch_spin.length()])
 
-	base_drive.timing_error = 0.19
-	sweet_drive.timing_error = 0.19
+	base_drive.timing_error = 0.18
+	sweet_drive.timing_error = 0.18
 	var late_base: ShotResult = ShotSolver.solve(base_drive)
 	var clean_sweet: ShotResult = ShotSolver.solve(sweet_drive)
-	_assert_true(late_base.quality == TableSpec.ShotQuality.LATE, "Normal Drive at timing_error=0.19 should be LATE")
+	_assert_true(late_base.quality == TableSpec.ShotQuality.LATE, "Normal Drive at timing_error=0.18 should be LATE")
 	_assert_true(clean_sweet.quality == TableSpec.ShotQuality.CLEAN or clean_sweet.quality == TableSpec.ShotQuality.SWEET_SPOT,
-		"Sweet Spot + Sidestep Drive at timing_error=0.19 should stay CLEAN/SWEET_SPOT")
+		"Sweet Spot Drive at timing_error=0.18 should stay CLEAN/SWEET_SPOT")
 
-	sweet_drive.timing_error = 0.12
+	sweet_drive.timing_error = 0.10
 	var sweet_wide: ShotResult = ShotSolver.solve(sweet_drive)
 	_assert_true(sweet_wide.quality == TableSpec.ShotQuality.SWEET_SPOT,
-		"Sweet Spot + Sidestep Drive at timing_error=0.12 should stay SWEET_SPOT")
+		"Sweet Spot Drive at timing_error=0.10 should stay SWEET_SPOT")
+	return true
+
+
+func _test_shot_solver_ball_speed_mult_scaling() -> bool:
+	var cfg: GameConfig = GameConfig.new()
+	var calm_top_req: ShotRequest = ShotRequest.new()
+	calm_top_req.contact_position = Vector3(0.0, 0.98, 1.15)
+	calm_top_req.target_xz = Vector2(0.0, -0.95)
+	calm_top_req.mode = TableSpec.ShotMode.DRIVE
+	calm_top_req.topspin_input = 0.90
+	calm_top_req.stroke_speed = 0.78
+	calm_top_req.ball_speed_mult = cfg.ball_speed_mult_for_request(calm_top_req, false)
+
+	var fast_top_req: ShotRequest = ShotRequest.new()
+	fast_top_req.contact_position = calm_top_req.contact_position
+	fast_top_req.target_xz = calm_top_req.target_xz
+	fast_top_req.mode = calm_top_req.mode
+	fast_top_req.topspin_input = calm_top_req.topspin_input
+	fast_top_req.stroke_speed = calm_top_req.stroke_speed
+	fast_top_req.ball_speed_mult = GameConfig.shot_speed_scale_for_level(10)
+
+	var slow_top_req: ShotRequest = ShotRequest.new()
+	slow_top_req.contact_position = calm_top_req.contact_position
+	slow_top_req.target_xz = calm_top_req.target_xz
+	slow_top_req.mode = calm_top_req.mode
+	slow_top_req.topspin_input = calm_top_req.topspin_input
+	slow_top_req.stroke_speed = calm_top_req.stroke_speed
+	slow_top_req.ball_speed_mult = GameConfig.shot_speed_scale_for_level(1)
+
+	var slow_res: ShotResult = ShotSolver.solve(slow_top_req)
+	var calm_res: ShotResult = ShotSolver.solve(calm_top_req)
+	var fast_res: ShotResult = ShotSolver.solve(fast_top_req)
+
+	_assert_true(slow_res.launch_velocity.length() < calm_res.launch_velocity.length() - 1.0,
+		"Level 1 ball_speed_mult must launch slower than default calm Topspin (slow=%.2f, calm=%.2f)" % [slow_res.launch_velocity.length(), calm_res.launch_velocity.length()])
+	_assert_true(calm_res.launch_velocity.length() < fast_res.launch_velocity.length() - 2.0,
+		"Default calm Topspin must launch noticeably slower than Level 10 Topspin (calm=%.2f, fast=%.2f)" % [calm_res.launch_velocity.length(), fast_res.launch_velocity.length()])
+
+	for label_req: Dictionary in [
+		{"name": "slow_top", "req": slow_top_req, "res": slow_res},
+		{"name": "calm_top", "req": calm_top_req, "res": calm_res},
+		{"name": "fast_top", "req": fast_top_req, "res": fast_res},
+	]:
+		var r_req: ShotRequest = label_req["req"] as ShotRequest
+		var r_res: ShotResult = label_req["res"] as ShotResult
+		var fl: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(r_req.contact_position, r_res.launch_velocity, r_res.launch_spin), 2.5, TableSpec.FIXED_DT)
+		var err: float = (fl["landing_xz"] as Vector2).distance_to(r_req.target_xz)
+		_assert_true(fl["bounced_on_table"] and not fl["hit_net"] and err <= 0.10,
+			"%s must clear net and land on target (bounced=%s, hit_net=%s, err=%.3f)" % [label_req["name"], str(fl["bounced_on_table"]), str(fl["hit_net"]), err])
+
+	var slow_serve_req: ShotRequest = ShotRequest.new()
+	slow_serve_req.striker = TableSpec.CourtSide.PLAYER
+	slow_serve_req.contact_position = Vector3(0.24, TableSpec.TABLE_HEIGHT + 0.24, 1.48)
+	slow_serve_req.target_xz = Vector2(-0.26, -0.78)
+	slow_serve_req.mode = TableSpec.ShotMode.DRIVE
+	slow_serve_req.topspin_input = 0.25
+	slow_serve_req.sidespin_input = 0.85
+	slow_serve_req.stroke_speed = 0.82
+	slow_serve_req.stroke_distance = 0.45
+	slow_serve_req.ball_speed_mult = GameConfig.shot_speed_scale_for_level(1)
+
+	var fast_serve_req: ShotRequest = ShotRequest.new()
+	fast_serve_req.striker = slow_serve_req.striker
+	fast_serve_req.contact_position = slow_serve_req.contact_position
+	fast_serve_req.target_xz = slow_serve_req.target_xz
+	fast_serve_req.mode = slow_serve_req.mode
+	fast_serve_req.topspin_input = slow_serve_req.topspin_input
+	fast_serve_req.sidespin_input = slow_serve_req.sidespin_input
+	fast_serve_req.stroke_speed = slow_serve_req.stroke_speed
+	fast_serve_req.stroke_distance = slow_serve_req.stroke_distance
+	fast_serve_req.ball_speed_mult = GameConfig.shot_speed_scale_for_level(10)
+
+	var slow_srv: ShotResult = ShotSolver.solve_serve(slow_serve_req)
+	var fast_srv: ShotResult = ShotSolver.solve_serve(fast_serve_req)
+	var slow_b: BallState = _make_ball(slow_serve_req.contact_position, slow_srv.launch_velocity, slow_srv.launch_spin)
+	slow_b.is_serve = true
+	var fast_b: BallState = _make_ball(fast_serve_req.contact_position, fast_srv.launch_velocity, fast_srv.launch_spin)
+	fast_b.is_serve = true
+	var slow_traj: Dictionary = BallPhysics.simulate_serve_trajectory(slow_b, 2.6, TableSpec.FIXED_DT)
+	var fast_traj: Dictionary = BallPhysics.simulate_serve_trajectory(fast_b, 2.6, TableSpec.FIXED_DT)
+
+	_assert_true(slow_traj["own_bounces"] == 1 and slow_traj["receiver_bounced"] and not slow_traj["hit_net"],
+		"Slow Level 1 serve must remain legally valid (own=%d, recv=%s, net=%s)" % [slow_traj["own_bounces"], str(slow_traj["receiver_bounced"]), str(slow_traj["hit_net"])])
+	_assert_true(fast_traj["own_bounces"] == 1 and fast_traj["receiver_bounced"] and not fast_traj["hit_net"],
+		"Fast Level 10 serve must remain legally valid (own=%d, recv=%s, net=%s)" % [fast_traj["own_bounces"], str(fast_traj["receiver_bounced"]), str(fast_traj["hit_net"])])
+	_assert_true(float(slow_traj["flight_time"]) > float(fast_traj["flight_time"]) + 0.05,
+		"Slow Level 1 serve must take longer to cross table than Level 10 serve (slow=%.3fs, fast=%.3fs)" % [float(slow_traj["flight_time"]), float(fast_traj["flight_time"])])
 	return true
 
 
@@ -539,7 +625,6 @@ func _test_corkscrew_sidespin_table_bounce_kick() -> bool:
 	req.sidespin_input = 1.0
 	req.topspin_input = 0.35
 	req.stroke_speed = 0.80
-	req.sidestep_tilted = true
 	var res: ShotResult = ShotSolver.solve(req)
 	_assert_true(absf(TableSpec.corkscrew_right_rate(res.launch_spin)) > 60.0,
 		"Sidespin Drive must impart corkscrew spin for table kick")

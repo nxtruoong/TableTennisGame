@@ -1,21 +1,14 @@
 class_name PlayerFootworkSim
 extends RefCounted
 
-const NORMAL_MAX_SPEED: float = 2.95
-const AIM_LOCK_MAX_SPEED: float = 2.20
+const NORMAL_MAX_SPEED: float = 3.85
+const AIM_LOCK_MAX_SPEED: float = 2.95
 const RECOVERY_MAX_SPEED: float = 1.10
 const STUMBLE_MAX_SPEED: float = 0.72
-const SIDESTEP_SPEED: float = 5.25
 const DIVE_SPEED: float = 7.45
 
-const NORMAL_ACCEL: float = 18.0
-const GROUND_DECEL: float = 20.0
-
-const SIDESTEP_DURATION: float = 0.24
-const SIDESTEP_COOLDOWN: float = 0.26
-const SIDESTEP_TILT_WINDOW: float = 0.42
-const SIDESTEP_BALANCE_COST: float = 0.14
-const SIDESTEP_FATIGUE_EXTRA_COST: float = 0.12
+const NORMAL_ACCEL: float = 25.0
+const GROUND_DECEL: float = 26.0
 
 const DIVE_DURATION: float = 0.26
 const DIVE_COOLDOWN: float = 0.75
@@ -34,7 +27,6 @@ const BALANCE_RECOVER_MOVE: float = 0.46
 const BALANCE_RECOVER_RECOVERY: float = 0.65
 
 const SPLIT_STEP_DURATION: float = 0.36
-const STAMINA_SIDESTEP_COST: float = 0.14
 const STAMINA_DIVE_COST: float = 0.34
 const STAMINA_STUMBLE_COST: float = 0.12
 const STAMINA_RECOVER_IDLE: float = 0.36
@@ -45,7 +37,6 @@ const COMFORT_REACH_RADIUS: float = 0.80
 const MAX_NORMAL_REACH_RADIUS: float = 1.24
 const MAX_DIVE_REACH_RADIUS: float = 1.68
 const BASE_SWEET_SPOT_RADIUS: float = 0.28
-const TILTED_SWEET_SPOT_RADIUS: float = 0.40
 
 const COURT_MAX_X: float = 1.95
 const COURT_MAX_Z: float = 3.25
@@ -66,16 +57,19 @@ static func create_default(court_side: TableSpec.CourtSide) -> PlayerFootworkSta
 	return s
 
 
-static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> PlayerFootworkState:
+static func step(
+	state: PlayerFootworkState,
+	cmd: FootworkInput,
+	dt: float,
+	move_speed_scale: float = 1.0
+) -> PlayerFootworkState:
 	var next: PlayerFootworkState = state.duplicate_state()
 	if dt <= 0.0:
 		return next
 
-	next.sidestep_cooldown = maxf(0.0, next.sidestep_cooldown - dt)
+	var spd_scale: float = clampf(move_speed_scale, 0.50, 1.75)
+
 	next.dive_cooldown = maxf(0.0, next.dive_cooldown - dt)
-	next.sidestep_tilt_timer = maxf(0.0, next.sidestep_tilt_timer - dt)
-	if next.sidestep_tilt_timer <= 0.0:
-		next.sidestep_tilt_dir = 0.0
 	next.wrong_footed_timer = maxf(0.0, next.wrong_footed_timer - dt)
 	next.split_step_timer = maxf(0.0, next.split_step_timer - dt)
 	next.foot_plant_hop_y = maxf(0.0, next.foot_plant_hop_y - 0.36 * dt)
@@ -108,11 +102,6 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 		if next.stamina < LOW_STAMINA_THRESHOLD
 		else 1.0
 	)
-	var sidestep_spd_eff: float = (
-		SIDESTEP_SPEED
-		* (1.10 if next.split_step_timer > 0.0 else 1.0)
-		* (lerpf(0.86, 1.0, next.stamina / LOW_STAMINA_THRESHOLD) if next.stamina < LOW_STAMINA_THRESHOLD else 1.0)
-	)
 
 	if cmd.trigger_dive and next.dive_cooldown <= 0.0 and next.tier != PlayerFootworkState.Tier.DIVE and next.tier != PlayerFootworkState.Tier.STUMBLE:
 		var dive_dir: Vector2 = move_in.normalized() if move_in.length() > 0.1 else Vector2(right_x, 0.0)
@@ -124,33 +113,6 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 		next.balance = maxf(0.12, next.balance - DIVE_BALANCE_COST)
 		next.stamina = maxf(0.08, next.stamina - STAMINA_DIVE_COST)
 		next.foot_plant_hop_y = 0.065
-		next.sidestep_tilt_timer = 0.0
-		next.sidestep_tilt_dir = 0.0
-	elif (
-		cmd.trigger_sidestep
-		and next.sidestep_cooldown <= 0.0
-		and (next.tier == PlayerFootworkState.Tier.IDLE or next.tier == PlayerFootworkState.Tier.NORMAL_STEP)
-	):
-		var side_dir: Vector2 = move_in.normalized() if move_in.length() > 0.1 else Vector2(right_x, 0.0)
-		next.tier = PlayerFootworkState.Tier.SIDESTEP
-		next.tier_timer = SIDESTEP_DURATION
-		next.sidestep_cooldown = SIDESTEP_COOLDOWN
-		next.burst_dir_xz = side_dir
-		next.velocity_xz = side_dir * sidestep_spd_eff
-		var base_cost: float = SIDESTEP_BALANCE_COST * (0.70 if next.split_step_timer > 0.0 else 1.0)
-		var cost: float = base_cost + (SIDESTEP_FATIGUE_EXTRA_COST if next.balance < 0.62 else 0.0)
-		next.balance = maxf(0.18, next.balance - cost)
-		next.stamina = maxf(0.08, next.stamina - STAMINA_SIDESTEP_COST)
-		next.foot_plant_hop_y = 0.045
-		var local_side_x: float = side_dir.x * right_x
-		if absf(local_side_x) >= 0.45:
-			next.sidestep_tilt_timer = SIDESTEP_TILT_WINDOW
-			next.sidestep_tilt_dir = signf(local_side_x)
-		if next.balance < OFF_BALANCE_THRESHOLD:
-			next.tier = PlayerFootworkState.Tier.STUMBLE
-			next.tier_timer = STUMBLE_DURATION
-			next.stamina = maxf(0.08, next.stamina - STAMINA_STUMBLE_COST)
-			next.sidestep_tilt_timer = 0.0
 
 	match next.tier:
 		PlayerFootworkState.Tier.DIVE:
@@ -160,13 +122,6 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 			if next.tier_timer <= 0.0:
 				next.tier = PlayerFootworkState.Tier.RECOVERY
 				next.tier_timer = DIVE_RECOVERY_DURATION
-
-		PlayerFootworkState.Tier.SIDESTEP:
-			next.tier_timer -= dt
-			var progress: float = 1.0 - clampf(next.tier_timer / SIDESTEP_DURATION, 0.0, 1.0)
-			next.velocity_xz = next.burst_dir_xz * lerpf(sidestep_spd_eff, NORMAL_MAX_SPEED * 0.72, progress)
-			if next.tier_timer <= 0.0:
-				next.tier = PlayerFootworkState.Tier.NORMAL_STEP if move_in.length() > 0.1 else PlayerFootworkState.Tier.IDLE
 
 		PlayerFootworkState.Tier.RECOVERY:
 			next.tier_timer -= dt
@@ -199,17 +154,20 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 						next.tier = PlayerFootworkState.Tier.STUMBLE
 						next.tier_timer = STUMBLE_DURATION
 						next.stamina = maxf(0.08, next.stamina - STAMINA_STUMBLE_COST)
-						next.sidestep_tilt_timer = 0.0
 
 			if next.tier != PlayerFootworkState.Tier.STUMBLE:
-				var max_spd: float = AIM_LOCK_MAX_SPEED if cmd.aim_locked else NORMAL_MAX_SPEED
+				var max_spd: float = (AIM_LOCK_MAX_SPEED if cmd.aim_locked else NORMAL_MAX_SPEED) * spd_scale
 				if next.split_step_timer > 0.0:
 					max_spd *= 1.12
 				if next.wrong_footed_timer > 0.0:
 					max_spd *= 0.65
 				var target_vel: Vector2 = move_in * max_spd
 				var split_accel_mult: float = 1.32 if next.split_step_timer > 0.0 else 1.0
-				var accel_rate: float = (NORMAL_ACCEL * split_accel_mult * (0.58 if next.wrong_footed_timer > 0.0 else 1.0)) if move_in.length() > 0.05 else GROUND_DECEL
+				var accel_rate: float = (
+					NORMAL_ACCEL * spd_scale * split_accel_mult * (0.58 if next.wrong_footed_timer > 0.0 else 1.0)
+					if move_in.length() > 0.05
+					else GROUND_DECEL
+				)
 				next.velocity_xz = next.velocity_xz.move_toward(target_vel, accel_rate * dt)
 				if next.velocity_xz.length() > 0.18:
 					next.tier = PlayerFootworkState.Tier.NORMAL_STEP
@@ -227,12 +185,7 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 	return next
 
 
-static func stance_zone_profile(
-	stance: TableSpec.Stance,
-	is_dive: bool,
-	sidestep_tilted: bool,
-	sidestep_tilt_dir: float
-) -> Dictionary:
+static func stance_zone_profile(stance: TableSpec.Stance, is_dive: bool) -> Dictionary:
 	var zone_center_local: Vector2 = Vector2(0.34, 0.42)
 	var zone_radii_xz: Vector2 = Vector2(0.56, 0.72)
 	var sweet_center_local: Vector2 = Vector2(0.36, 0.50)
@@ -244,21 +197,11 @@ static func stance_zone_profile(
 			zone_radii_xz = Vector2(0.54, 0.70)
 			sweet_center_local = Vector2(-0.30, 0.50)
 			sweet_radii_xz = Vector2(0.26, 0.26)
-			if sidestep_tilted:
-				sweet_radii_xz = Vector2(0.38, 0.34)
-				sweet_center_local.x += sidestep_tilt_dir * 0.16
 		TableSpec.Stance.PUSH:
 			zone_center_local = Vector2(0.0, 0.52)
 			zone_radii_xz = Vector2(0.96, 0.76)
 			sweet_center_local = Vector2(0.0, 0.54)
 			sweet_radii_xz = Vector2(0.54, 0.30)
-			if sidestep_tilted:
-				sweet_radii_xz = Vector2(0.66, 0.36)
-				sweet_center_local.x += sidestep_tilt_dir * 0.14
-		_:
-			if sidestep_tilted:
-				sweet_radii_xz = Vector2(0.40, 0.36)
-				sweet_center_local.x += sidestep_tilt_dir * 0.16
 
 	if is_dive:
 		zone_radii_xz *= 1.48
@@ -282,7 +225,6 @@ static func evaluate_contact(state: PlayerFootworkState, ball_pos: Vector3) -> S
 	var is_dive: bool = state.tier == PlayerFootworkState.Tier.DIVE
 
 	eval.stance = state.stance
-	eval.sidestep_tilted = state.sidestep_tilt_timer > 0.0
 	match state.stance:
 		TableSpec.Stance.FOREHAND:
 			eval.is_backhand = false
@@ -291,7 +233,7 @@ static func evaluate_contact(state: PlayerFootworkState, ball_pos: Vector3) -> S
 		TableSpec.Stance.PUSH:
 			eval.is_backhand = local_x < -0.04
 
-	var profile: Dictionary = stance_zone_profile(state.stance, is_dive, eval.sidestep_tilted, state.sidestep_tilt_dir)
+	var profile: Dictionary = stance_zone_profile(state.stance, is_dive)
 	var zone_local: Vector2 = profile["zone_center_local"] as Vector2
 	var zone_radii: Vector2 = profile["zone_radii_xz"] as Vector2
 	var sweet_local: Vector2 = profile["sweet_center_local"] as Vector2
@@ -350,7 +292,6 @@ static func apply_contact_result(state: PlayerFootworkState, eval: StrikeReachEv
 	if eval.triggers_stumble:
 		next.tier = PlayerFootworkState.Tier.STUMBLE
 		next.tier_timer = STUMBLE_DURATION
-		next.sidestep_tilt_timer = 0.0
 		next.recommended_action = &"off_balance_stumble"
 	return next
 
@@ -386,8 +327,6 @@ static func _select_action(state: PlayerFootworkState, aim_locked: bool, right_x
 	match state.tier:
 		PlayerFootworkState.Tier.DIVE:
 			return &"dive_right" if state.burst_dir_xz.x * right_x >= 0.0 else &"dive_left"
-		PlayerFootworkState.Tier.SIDESTEP:
-			return &"sidestep_right" if state.burst_dir_xz.x * right_x >= 0.0 else &"sidestep_left"
 		PlayerFootworkState.Tier.STUMBLE:
 			return &"off_balance_stumble"
 		PlayerFootworkState.Tier.RECOVERY:

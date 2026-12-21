@@ -5,7 +5,6 @@ const _SMASH_HEIGHT_THRESHOLD: float = TableSpec.TABLE_HEIGHT + 0.35
 const _BASE_CLEAN_TIMING_WINDOW: float = 0.14
 const _BASE_SWEET_TIMING_WINDOW: float = 0.08
 const _SWEET_SPOT_WINDOW_MULT: float = 1.45
-const _SIDESTEP_WINDOW_MULT: float = 1.30
 const _SOLVER_MAX_ITERS: int = 16
 const _SOLVER_CONVERGENCE_M: float = 0.012
 const _MAGNUS_FACTOR: float = TableSpec.MAGNUS_COEFF / TableSpec.BALL_MASS
@@ -46,7 +45,6 @@ static func solve(request: ShotRequest) -> ShotResult:
 		sidespin_in,
 		topspin_in,
 		request.in_sweet_spot,
-		request.sidestep_tilted,
 		is_smash,
 		incoming_speed,
 		incoming_topspin,
@@ -56,7 +54,7 @@ static func solve(request: ShotRequest) -> ShotResult:
 	var aim_target_xz: Vector2 = _resolve_target_xz(request.target_xz, request.mode, clamped_dist, dir_z)
 	var rub: RubberProfile = request.rubber if request.rubber != null else RubberProfile.new()
 	var launch_spin: Vector3 = (profile["spin"] as Vector3) * rub.spin_mult
-	var desired_speed: float = float(profile["speed"]) * rub.speed_mult
+	var desired_speed: float = float(profile["speed"]) * rub.speed_mult * clampf(request.ball_speed_mult, 0.40, 1.60)
 	var min_clearance: float = maxf(0.025, float(profile["min_clearance"]) + rub.net_clearance_bias)
 	result.spin_transfer_bonus = profile["spin_transfer_bonus"]
 
@@ -98,8 +96,6 @@ static func solve(request: ShotRequest) -> ShotResult:
 	var timing_scale: float = rub.timing_window_mult * phase_timing_mult * clampf(request.timing_window_scale, 0.40, 1.60)
 	if request.in_sweet_spot:
 		timing_scale *= _SWEET_SPOT_WINDOW_MULT
-	if request.sidestep_tilted:
-		timing_scale *= _SIDESTEP_WINDOW_MULT
 	if clamped_balance < 0.45:
 		timing_scale *= lerpf(0.65, 1.0, clamped_balance / 0.45)
 
@@ -179,7 +175,7 @@ static func solve(request: ShotRequest) -> ShotResult:
 	verify_state.velocity = final_vel
 	verify_state.spin = final_spin
 	verify_state.last_hit_by = request.striker
-	var sample: Dictionary = BallPhysics.simulate_until_first_bounce(verify_state, 2.2, TableSpec.FIXED_DT)
+	var sample: Dictionary = BallPhysics.simulate_until_first_bounce(verify_state, 2.5, TableSpec.FIXED_DT)
 	result.expected_landing_xz = sample["landing_xz"]
 	result.net_clearance = sample["net_clearance"]
 
@@ -217,29 +213,31 @@ static func solve_serve(request: ShotRequest) -> ShotResult:
 	var sidespin_rate: float = sidespin_in * lerpf(170.0, 370.0, nominal_speed)
 	var corkscrew_rate: float = sidespin_rate * 0.52
 	var launch_spin: Vector3 = TableSpec.spin_for_travel_direction(topspin_rate, sidespin_rate, dir_z, corkscrew_rate)
-	var min_clearance: float = lerpf(0.055, 0.042, clamped_dist)
+	var speed_mult: float = clampf(request.ball_speed_mult, 0.45, 1.55)
+	var min_clearance: float = lerpf(0.055, 0.040, clamped_dist)
 
 	var start_pos: Vector3 = request.contact_position
 	var table_y: float = TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS
 	var dy: float = maxf(start_pos.y - table_y, 0.06)
-	var own_bounce_z: float = -dir_z * lerpf(0.60, 1.06, clamped_dist)
-	var dz1: float = maxf((own_bounce_z - start_pos.z) * dir_z, 0.28)
-	var dz2: float = maxf((target_xz.y - own_bounce_z) * dir_z, 0.65)
-	var desired_vz_mag: float = lerpf(2.75, 4.85, clamped_dist)
-	var t1: float = clampf(dz1 / desired_vz_mag, 0.09, 0.34)
+	var total_dz: float = maxf((target_xz.y - start_pos.z) * dir_z, 1.20)
+	var base_vz: float = lerpf(4.2, 7.6, clamped_dist)
+	var target_vz_mag: float = clampf(base_vz * speed_mult, maxf(2.9, total_dz * 1.55), 10.2)
+	var own_bounce_z: float = -dir_z * clampf(lerpf(0.75, 1.12, clamped_dist), 0.55, 1.18)
+	var dz1: float = maxf((own_bounce_z - start_pos.z) * dir_z, 0.25)
+	var t1: float = clampf(dz1 / target_vz_mag, 0.06, 0.32)
 	var v_y0: float = (-dy + 0.5 * TableSpec.GRAVITY * t1 * t1) / t1
 	var v_y_imp: float = v_y0 - TableSpec.GRAVITY * t1
-	if absf(v_y_imp) < 2.25:
-		t1 = clampf((2.25 + sqrt(maxf(2.25 * 2.25 - 2.0 * TableSpec.GRAVITY * dy, 0.01))) / TableSpec.GRAVITY, 0.14, 0.36)
-		v_y0 = (-dy + 0.5 * TableSpec.GRAVITY * t1 * t1) / t1
-		desired_vz_mag = clampf(dz1 / t1, 2.0, 5.2)
-		v_y_imp = v_y0 - TableSpec.GRAVITY * t1
-	var t2: float = maxf((2.0 * absf(v_y_imp) * TableSpec.TABLE_RESTITUTION) / TableSpec.GRAVITY, 0.32)
+	var min_imp: float = 2.35 + maxf(0.0, 1.0 - speed_mult) * 1.65
+	if absf(v_y_imp) < min_imp:
+		v_y0 = -sqrt(maxf(min_imp * min_imp - 2.0 * TableSpec.GRAVITY * dy, 0.25))
+		v_y_imp = -sqrt(v_y0 * v_y0 + 2.0 * TableSpec.GRAVITY * dy)
+		t1 = (v_y0 - v_y_imp) / TableSpec.GRAVITY
+	var t2: float = maxf((2.0 * absf(v_y_imp) * TableSpec.TABLE_RESTITUTION) / TableSpec.GRAVITY, 0.30)
 	var total_t: float = t1 + t2
 	var vel: Vector3 = Vector3(
 		(target_xz.x - start_pos.x) / total_t,
 		v_y0,
-		dir_z * clampf((dz1 + dz2) / total_t, 2.0, 5.8)
+		dir_z * target_vz_mag
 	)
 
 	var test_state: BallState = BallState.new()
@@ -248,28 +246,31 @@ static func solve_serve(request: ShotRequest) -> ShotResult:
 	test_state.last_hit_by = request.striker
 	test_state.is_serve = true
 
-	for iter: int in range(34):
+	for iter: int in range(38):
 		test_state.velocity = vel
 		var step_dt: float = TableSpec.FIXED_DT * 2.0 if iter < 6 else TableSpec.FIXED_DT
-		var sample: Dictionary = BallPhysics.simulate_serve_trajectory(test_state, 2.2, step_dt)
+		var sample: Dictionary = BallPhysics.simulate_serve_trajectory(test_state, 2.6, step_dt)
 		var own_bounces: int = sample["own_bounces"]
 		var hit_net: bool = sample["hit_net"]
 		var clearance: float = sample["net_clearance"]
 		var receiver_bounced: bool = sample["receiver_bounced"]
 
 		if own_bounces == 0:
-			var miss_z: float = (sample["receiver_landing_xz"] as Vector2).y
+			var miss_xz: Vector2 = sample["receiver_landing_xz"] as Vector2
+			var miss_z: float = miss_xz.y
+			if absf(miss_xz.x) > TableSpec.HALF_WIDTH - 0.06:
+				vel.x += ((target_xz.x - miss_xz.x) / maxf(float(sample["flight_time"]), 0.28)) * 0.65
 			if miss_z * (-dir_z) > TableSpec.HALF_LENGTH - 0.04:
-				vel.z += dir_z * 0.75
-				vel.y += 0.35
+				vel.y += 0.45
+				vel.z += dir_z * 0.45
 			else:
-				vel.y -= 0.65
-				vel.z *= 0.88
+				vel.y -= 0.55
+				vel.z *= 0.92
 			continue
 
 		if own_bounces >= 2:
-			vel.z += dir_z * 0.48
-			vel.y -= 0.35
+			vel.y -= 0.40
+			vel.z += dir_z * 0.32
 			continue
 
 		if hit_net or clearance < min_clearance:
@@ -278,8 +279,8 @@ static func solve_serve(request: ShotRequest) -> ShotResult:
 			if vel.y >= 0.0:
 				vel.y += clampf(deficit * 3.5 + 0.12, 0.12, 0.75)
 			else:
-				vel.y -= clampf(deficit * 4.2 + 0.12, 0.12, 0.90)
-				if own_z_abs > TableSpec.HALF_LENGTH - 0.24:
+				vel.y -= clampf(deficit * 4.2 + 0.14, 0.14, 0.90)
+				if own_z_abs > TableSpec.HALF_LENGTH - 0.22:
 					vel.z += dir_z * 0.45
 			if hit_net and sample["net_contact_type"] == TableSpec.ContactType.NET_MESH:
 				vel.z += dir_z * 0.25
@@ -294,18 +295,25 @@ static func solve_serve(request: ShotRequest) -> ShotResult:
 		if receiver_bounced and err_xz.length() <= 0.025 and iter >= 6:
 			break
 
-		var t_flight: float = maxf(sample["flight_time"], 0.28)
+		var t_flight: float = maxf(sample["flight_time"], 0.26)
 		var gain: float = 0.82 if iter < 18 else 0.65
 		vel.x += (err_xz.x / t_flight) * gain
 		var depth_err: float = err_xz.y * dir_z
-		if depth_err < -0.04 and clearance > min_clearance + 0.045:
-			if vel.y < -0.4:
-				vel.y += clampf(-depth_err * 0.65, 0.04, 0.28)
-			vel.z += dir_z * clampf((depth_err / t_flight) * 0.50, -0.75, 0.75)
-		else:
-			vel.z += dir_z * clampf((depth_err / t_flight) * gain, -1.25, 1.25)
-			if depth_err > 0.05 and vel.y < -0.5 and absf((sample["own_bounce_xz"] as Vector2).y) < TableSpec.HALF_LENGTH - 0.14:
-				vel.y -= clampf(depth_err * 0.65, 0.04, 0.30)
+		var own_z_ok: bool = absf((sample["own_bounce_xz"] as Vector2).y) < TableSpec.HALF_LENGTH - 0.14
+		if depth_err < -0.03:
+			if clearance > min_clearance + 0.030 and vel.y < -0.5:
+				vel.y += clampf(-depth_err * 1.45, 0.04, 0.48)
+				vel.z += dir_z * clampf((depth_err / t_flight) * 0.20, -0.40, 0.40)
+			else:
+				vel.z += dir_z * clampf((depth_err / t_flight) * gain, -1.10, 1.10)
+		elif depth_err > 0.03:
+			if own_z_ok and vel.y < -0.3 and speed_mult < 0.96:
+				vel.y -= clampf(depth_err * 1.45, 0.04, 0.48)
+				vel.z += dir_z * clampf((depth_err / t_flight) * 0.25, -0.45, 0.45)
+			else:
+				vel.z += dir_z * clampf((depth_err / t_flight) * gain, -1.20, 1.20)
+				if own_z_ok and vel.y < -0.5:
+					vel.y -= clampf(depth_err * 0.55, 0.03, 0.25)
 		if vel.z * dir_z < 1.35:
 			vel.z = dir_z * 1.35
 
@@ -319,7 +327,7 @@ static func solve_serve(request: ShotRequest) -> ShotResult:
 	verify_state.spin = launch_spin
 	verify_state.last_hit_by = request.striker
 	verify_state.is_serve = true
-	var final_sample: Dictionary = BallPhysics.simulate_serve_trajectory(verify_state, 2.2, TableSpec.FIXED_DT)
+	var final_sample: Dictionary = BallPhysics.simulate_serve_trajectory(verify_state, 2.6, TableSpec.FIXED_DT)
 	result.expected_landing_xz = final_sample["receiver_landing_xz"]
 	result.net_clearance = final_sample["net_clearance"]
 	result.post_bounce_velocity = (final_sample["final_state"] as BallState).velocity
@@ -333,7 +341,6 @@ static func _mode_profile(
 	sidespin_in: float,
 	topspin_in: float,
 	in_sweet_spot: bool,
-	sidestep_tilted: bool,
 	is_smash: bool,
 	incoming_speed: float,
 	incoming_topspin: float,
@@ -349,8 +356,8 @@ static func _mode_profile(
 	var sweet_attack_mult: float = 1.0
 	var sweet_spin_mult: float = 1.0
 	if in_sweet_spot:
-		sweet_attack_mult = 1.14 + (0.06 if sidestep_tilted else 0.0)
-		sweet_spin_mult = 1.20 + (0.10 if sidestep_tilted else 0.0)
+		sweet_attack_mult = 1.14
+		sweet_spin_mult = 1.20
 
 	var pace_borrow: float = clampf((incoming_speed - 6.5) / 10.0, 0.0, 1.0)
 
@@ -368,11 +375,11 @@ static func _mode_profile(
 				spin_transfer_bonus = clampf((-incoming_topspin - 80.0) / 360.0, 0.0, 0.25)
 			var drive_spin_mult: float = (
 				(1.0 + spin_transfer_bonus + pace_borrow * 0.14)
-				* (1.20 + (0.12 if sidestep_tilted else 0.0) if in_sweet_spot else 1.0)
+				* (1.20 if in_sweet_spot else 1.0)
 			)
 			topspin_rate = base_top * lerpf(0.80, 1.15, nominal_speed) * drive_spin_mult
 			sidespin_rate = sidespin_in * lerpf(110.0, 270.0, nominal_speed) * drive_spin_mult
-			corkscrew_rate = sidespin_rate * (0.58 if sidestep_tilted else 0.46)
+			corkscrew_rate = sidespin_rate * 0.46
 			if is_slow_spinny_loop:
 				min_clearance = 0.11
 			else:
@@ -442,7 +449,7 @@ static func _solve_clean_ballistic(
 ) -> Vector3:
 	var delta_xz: Vector2 = target_xz - Vector2(start_pos.x, start_pos.z)
 	var dist_xz: float = maxf(delta_xz.length(), 0.1)
-	var flight_t: float = clampf(dist_xz / maxf(desired_speed * 0.80, 2.2), 0.09, 0.95)
+	var flight_t: float = clampf(dist_xz / maxf(desired_speed * 0.80, 1.4), 0.09, 1.25)
 	var table_y: float = TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS
 
 	var drag_boost: float = 1.0 + 0.5 * _DRAG_FACTOR * dist_xz
@@ -471,7 +478,7 @@ static func _solve_clean_ballistic(
 	for iter: int in range(_SOLVER_MAX_ITERS):
 		test_state.velocity = vel
 		var step_dt: float = TableSpec.FIXED_DT * 2.0 if iter < 4 else TableSpec.FIXED_DT
-		var sample: Dictionary = BallPhysics.simulate_until_first_bounce(test_state, 2.0, step_dt)
+		var sample: Dictionary = BallPhysics.simulate_until_first_bounce(test_state, 2.5, step_dt)
 		var hit_net: bool = sample["hit_net"]
 		var clearance: float = sample["net_clearance"]
 
@@ -504,8 +511,8 @@ static func _solve_clean_ballistic(
 			vel.y -= clampf(long_overshoot * 1.6, 0.05, 0.65)
 		else:
 			vel.z += (err_xz.y / t_plane) * gain
-		if vel.z * dir_z < 1.5:
-			vel.z = dir_z * 1.5
+		if vel.z * dir_z < 1.15:
+			vel.z = dir_z * 1.15
 
 	return vel
 

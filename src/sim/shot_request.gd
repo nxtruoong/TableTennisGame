@@ -15,6 +15,6 @@ var timing_error: float = 0.0
 var timing_window_scale: float = 1.0
 var early_rise_timing_mult: float = 0.48
 var in_sweet_spot: bool = false
-var sidestep_tilted: bool = false
+var ball_speed_mult: float = 1.0
 var balance: float = 1.0
 var rubber: RubberProfile = null

@@ -3,8 +3,9 @@ extends Node3D
 
 enum CourtMode {
 	SHOWCASE,
-	BALL_MACHINE,
-	AI_MATCH,
+	PRACTICE,
+	HUMAN_VS_AI,
+	AI_VS_AI,
 }
 
 const _FOCUS_TIME_SCALE: float = 0.45
@@ -12,9 +13,8 @@ const _MAX_TRAIL_POINTS: int = 320
 const _AUTO_RESET_DELAY: float = 1.6
 const _BEHIND_CAMERA_BODY_ALPHA: float = 0.42
 const _SPIN_INPUT_STEP: float = 0.25
-const _DOUBLE_TAP_WINDOW_SEC: float = 0.24
 const _MACHINE_FEED_DELAY: float = 0.85
-const _POINT_RESET_DELAY: float = 1.35
+const _POINT_RESET_DELAY: float = 2.0
 const _CONFIG_FILE_PATH: String = "user://game_config.cfg"
 const _SWIPE_WINDOW_SEC: float = 0.085
 const _LIVE_SWIPE_MIN_DY_PX: float = 34.0
@@ -81,15 +81,7 @@ var _last_swipe_px_s: float = 0.0
 var _last_swipe_stroke_speed: float = 0.0
 var _drill_manager: DrillManager = DrillManager.new()
 var _aura_spin_phase: float = 0.0
-var _queued_sidestep: bool = false
-var _queued_sidestep_dir: Vector2 = Vector2.ZERO
 var _queued_dive: bool = false
-var _last_tap_times: Dictionary = {
-	KEY_W: -10.0,
-	KEY_S: -10.0,
-	KEY_A: -10.0,
-	KEY_D: -10.0,
-}
 var _clock_sec: float = 0.0
 var _player_hit_cooldown: float = 0.0
 var _opp_hit_cooldown: float = 0.0
@@ -123,7 +115,6 @@ var _court_effects: CourtEffects = null
 var _callouts: CourtCallouts = null
 var _scoreboard: CourtScoreboard = null
 var _best_of_5_enabled: bool = true
-var _ai_demo_mode: bool = false
 var _net_visual_root: Node3D = null
 var _ball_root: Node3D = null
 var _ball_mesh: MeshInstance3D = null
@@ -141,17 +132,29 @@ var _trail_points: Array[Vector3] = []
 var _ghost_points: Array[Vector3] = []
 var _ghost_color: Color = Color(0.75, 0.80, 0.90, 0.45)
 var _hud_label: Label = null
+var _mode_buttons: Dictionary = {}
 var _hud_config_btn: Button = null
 var _hud_config_summary: Label = null
 var _config_panel: PanelContainer = null
 var _speed_slider: HSlider = null
 var _speed_value_label: Label = null
+var _move_speed_slider: HSlider = null
+var _move_speed_value_label: Label = null
 var _sens_slider: HSlider = null
 var _sens_value_label: Label = null
 var _strict_slider: HSlider = null
 var _strict_value_label: Label = null
+var _shot_speed_sliders: Dictionary = {}
+var _shot_speed_value_labels: Dictionary = {}
 var _mouse_btn_pills: Dictionary = {}
 var _last_swipe_label: Label = null
+var _practice_panel: PanelContainer = null
+var _practice_single_btn: Button = null
+var _practice_combo_btn: Button = null
+var _practice_dropdown: OptionButton = null
+var _practice_streak_label: Label = null
+var _practice_dropdown_is_combo: bool = false
+var _practice_dropdown_populated: bool = false
 var _help_panel: PanelContainer = null
 
 
@@ -201,7 +204,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and _stroke_charge_active and not _stroke_committed_this_hold:
 		var mm: InputEventMouseMotion = event as InputEventMouseMotion
 		_record_swipe_sample(mm.position, mm.velocity.length())
-		if _court_mode == CourtMode.SHOWCASE:
+		if _court_mode == CourtMode.SHOWCASE or _court_mode == CourtMode.AI_VS_AI:
 			return
 		var seg_delta: Vector2 = _active_swipe_delta(mm.position)
 		var dy_up: float = -seg_delta.y
@@ -246,13 +249,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		var spin_key: StringName = _spin_key_for_mouse_button(mb.button_index)
 		if spin_key != &"" and mb.pressed:
-			if _court_mode == CourtMode.SHOWCASE:
+			if _court_mode == CourtMode.SHOWCASE or _court_mode == CourtMode.AI_VS_AI:
 				if _config_panel != null and _config_panel.visible:
 					_on_spin_button_pressed(spin_key, mb.position)
 				return
 			if (
 				mb.button_index == MOUSE_BUTTON_LEFT
-				and _court_mode == CourtMode.AI_MATCH
+				and _court_mode == CourtMode.HUMAN_VS_AI
 				and _rally_state.phase == RallyState.Phase.WAITING_SERVE
 				and _rally_state.server == TableSpec.CourtSide.PLAYER
 				and not _serve_toss_active
@@ -268,13 +271,13 @@ func _unhandled_input(event: InputEvent) -> void:
 	if key_event.echo:
 		return
 
-	if _court_mode != CourtMode.SHOWCASE:
-		if key_event.pressed and _last_tap_times.has(key_event.keycode):
-			var prev_t: float = float(_last_tap_times[key_event.keycode])
-			if _clock_sec - prev_t <= _DOUBLE_TAP_WINDOW_SEC:
-				_queued_sidestep = true
-				_queued_sidestep_dir = _dir_for_wasd_key(key_event.keycode)
-			_last_tap_times[key_event.keycode] = _clock_sec
+	if _court_mode == CourtMode.PRACTICE or _court_mode == CourtMode.HUMAN_VS_AI:
+		if key_event.pressed and (
+			key_event.keycode == KEY_W
+			or key_event.keycode == KEY_S
+			or key_event.keycode == KEY_A
+			or key_event.keycode == KEY_D
+		):
 			if Input.is_key_pressed(KEY_SHIFT):
 				_queued_dive = true
 			return
@@ -297,10 +300,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_BACKSPACE:
 			if _court_mode == CourtMode.SHOWCASE:
 				_fire_preset(_current_preset, true, true)
-			elif _court_mode == CourtMode.BALL_MACHINE:
+			elif _court_mode == CourtMode.PRACTICE:
 				_fire_ball_machine_feed()
 			else:
 				_reset_match()
+				if _court_mode == CourtMode.AI_VS_AI:
+					_start_serve_toss(_rally_state.server)
 		KEY_M:
 			_cycle_court_mode()
 		KEY_1:
@@ -368,11 +373,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _court_mode == CourtMode.SHOWCASE:
 				_toggle_backhand_preview()
 		KEY_V:
-			if _court_mode == CourtMode.AI_MATCH:
+			if _is_match_mode():
 				_serve_style_index = (_serve_style_index + 1) % 3
 				_update_hud()
 		KEY_T:
-			if _court_mode == CourtMode.AI_MATCH:
+			if _is_match_mode():
 				_ai_difficulty_index = (_ai_difficulty_index + 1) % 3
 				_update_hud()
 		KEY_U:
@@ -386,33 +391,33 @@ func _unhandled_input(event: InputEvent) -> void:
 			else:
 				_update_hud()
 		KEY_Y:
-			if _court_mode == CourtMode.AI_MATCH:
+			if _is_match_mode():
 				_ai_rubber_index = (_ai_rubber_index + 1) % 4
 				_sync_opponent_kit_color()
 				_update_hud()
 		KEY_X:
-			if _court_mode == CourtMode.BALL_MACHINE:
+			if _court_mode == CourtMode.PRACTICE:
 				_drill_manager.cycle_drill()
+				_sync_practice_panel_ui()
 				_fire_ball_machine_feed()
 				_update_hud()
 		KEY_O:
-			if _court_mode == CourtMode.AI_MATCH:
+			if _is_match_mode():
 				_best_of_5_enabled = not _best_of_5_enabled
 				_rally_state.games_to_win = 3 if _best_of_5_enabled else 1
 				_update_hud()
 		KEY_N:
-			if _court_mode == CourtMode.AI_MATCH:
-				_ai_demo_mode = not _ai_demo_mode
-				if _ai_demo_mode and _rally_state.phase == RallyState.Phase.WAITING_SERVE and not _serve_toss_active:
-					_start_serve_toss(_rally_state.server)
-				_update_hud()
+			if _court_mode == CourtMode.HUMAN_VS_AI:
+				_set_court_mode(CourtMode.AI_VS_AI)
+			elif _court_mode == CourtMode.AI_VS_AI:
+				_set_court_mode(CourtMode.HUMAN_VS_AI)
 		KEY_L:
 			_show_zero_spin_ref = not _show_zero_spin_ref
 			if _zero_spin_node != null:
 				_zero_spin_node.visible = _show_zero_spin_ref and _court_mode == CourtMode.SHOWCASE
 			_update_hud()
 		KEY_ALT:
-			if _court_mode != CourtMode.SHOWCASE:
+			if _court_mode == CourtMode.PRACTICE or _court_mode == CourtMode.HUMAN_VS_AI:
 				_queued_split_step = true
 		KEY_K:
 			_toggle_instant_replay()
@@ -426,7 +431,12 @@ func _unhandled_input(event: InputEvent) -> void:
 				if _help_panel.visible and _config_panel != null and _config_panel.visible:
 					_toggle_config_panel()
 		KEY_ENTER, KEY_KP_ENTER:
-			if _court_mode == CourtMode.AI_MATCH and _rally_state.phase == RallyState.Phase.WAITING_SERVE and not _serve_toss_active:
+			if (
+				_court_mode == CourtMode.HUMAN_VS_AI
+				and _rally_state.phase == RallyState.Phase.WAITING_SERVE
+				and _rally_state.server == TableSpec.CourtSide.PLAYER
+				and not _serve_toss_active
+			):
 				_start_serve_toss(TableSpec.CourtSide.PLAYER)
 
 
@@ -458,6 +468,8 @@ func _process(delta: float) -> void:
 		_step_interactive_players(scaled_dt)
 		if _serve_toss_active:
 			_step_serve_toss(scaled_dt)
+		elif _is_match_mode() and _rally_state.phase == RallyState.Phase.WAITING_SERVE:
+			_update_held_serve_ball()
 	else:
 		_sync_controlling_strike_zone()
 
@@ -469,7 +481,7 @@ func _process(delta: float) -> void:
 		steps_this_frame += 1
 
 	_sync_ball_visuals(scaled_dt)
-	if _ball_state.is_live and (_court_mode != CourtMode.AI_MATCH or _rally_state.phase == RallyState.Phase.IN_RALLY):
+	if _ball_state.is_live and (not _is_match_mode() or _rally_state.phase == RallyState.Phase.IN_RALLY):
 		var p_act: StringName = _player_rig.get_current_action() if _player_rig != null else &"idle_ready"
 		var o_act: StringName = _opp_rig.get_current_action() if _opp_rig != null else &"idle_ready"
 		_replay_buffer.record_step(scaled_dt, _ball_state, _player_fw, p_act, _opp_fw, o_act, _active_shot_dir_z)
@@ -489,7 +501,7 @@ func _process(delta: float) -> void:
 			_post_bounce_timer += delta
 			if _post_bounce_timer >= _AUTO_RESET_DELAY:
 				_fire_preset(_current_preset, false, false)
-	elif _court_mode == CourtMode.BALL_MACHINE:
+	elif _court_mode == CourtMode.PRACTICE:
 		if _post_bounce_timer >= 0.0:
 			_post_bounce_timer += delta
 			if _post_bounce_timer >= _MACHINE_FEED_DELAY:
@@ -504,22 +516,45 @@ func _process(delta: float) -> void:
 				_point_reset_timer = -1.0
 				if _rally_state.phase == RallyState.Phase.MATCH_OVER:
 					_reset_match()
+					if _court_mode == CourtMode.AI_VS_AI:
+						_start_serve_toss(_rally_state.server)
 				else:
 					_rally_state = RallyRules.prepare_next_point(_rally_state)
 					_reset_court_positions_for_serve()
-					if _rally_state.server == TableSpec.CourtSide.OPPONENT or _ai_demo_mode:
+					if _rally_state.server == TableSpec.CourtSide.OPPONENT or _court_mode == CourtMode.AI_VS_AI:
 						_start_serve_toss(_rally_state.server)
 		_update_hud()
+
+
+func _is_match_mode() -> bool:
+	return _court_mode == CourtMode.HUMAN_VS_AI or _court_mode == CourtMode.AI_VS_AI
+
+
+func _update_held_serve_ball() -> void:
+	if _rally_state.server == TableSpec.CourtSide.PLAYER:
+		_ball_state.position = Vector3(
+			clampf(_player_fw.position_xz.x - 0.10, -0.78, 0.78),
+			TableSpec.TABLE_HEIGHT + 0.18,
+			maxf(_player_fw.position_xz.y - 0.32, TableSpec.HALF_LENGTH + 0.08)
+		)
+	else:
+		_ball_state.position = Vector3(
+			clampf(_opp_fw.position_xz.x + 0.10, -0.78, 0.78),
+			TableSpec.TABLE_HEIGHT + 0.18,
+			minf(_opp_fw.position_xz.y + 0.32, -(TableSpec.HALF_LENGTH + 0.08))
+		)
 
 
 func _step_interactive_players(dt: float) -> void:
 	var p_cmd: FootworkInput = FootworkInput.new()
 	var demo_player_dec: Dictionary = {}
-	if _court_mode == CourtMode.AI_MATCH and _ai_demo_mode:
+	var p_move_scale: float = 1.0
+	if _court_mode == CourtMode.AI_VS_AI:
 		demo_player_dec = AiOpponentSim.decide(_player_fw, _ball_state, _rally_state.rally_hits, 0.88, _opp_fw.position_xz, _active_rubber())
 		_player_fw.stance = demo_player_dec["desired_stance"] as TableSpec.Stance
 		p_cmd = demo_player_dec["footwork_input"] as FootworkInput
 	else:
+		p_move_scale = _game_config.move_speed_scale()
 		p_cmd.move_dir_xz = _read_wasd_vector()
 		p_cmd.aim_target_xz = _aim_target_xz
 		p_cmd.aim_locked = _stroke_charge_active
@@ -528,30 +563,19 @@ func _step_interactive_players(dt: float) -> void:
 			_queued_split_step = false
 		if _queued_dive:
 			p_cmd.trigger_dive = true
-			if p_cmd.move_dir_xz.length() < 0.1 and _queued_sidestep_dir.length() > 0.1:
-				p_cmd.move_dir_xz = _queued_sidestep_dir
 			_queued_dive = false
-		elif _queued_sidestep:
-			p_cmd.trigger_sidestep = true
-			if _queued_sidestep_dir.length() > 0.1:
-				p_cmd.move_dir_xz = _queued_sidestep_dir
-			_queued_sidestep = false
 
 	var prev_p_tier: PlayerFootworkState.Tier = _player_fw.tier
 	var prev_p_wf: float = _player_fw.wrong_footed_timer
-	_player_fw = PlayerFootworkSim.step(_player_fw, p_cmd, dt)
-	if (_player_fw.tier == PlayerFootworkState.Tier.SIDESTEP or _player_fw.tier == PlayerFootworkState.Tier.DIVE) and _player_fw.tier != prev_p_tier:
-		var is_dive_tier: bool = _player_fw.tier == PlayerFootworkState.Tier.DIVE
+	_player_fw = PlayerFootworkSim.step(_player_fw, p_cmd, dt, p_move_scale)
+	if _player_fw.tier == PlayerFootworkState.Tier.DIVE and _player_fw.tier != prev_p_tier:
 		if _sfx != null:
-			_sfx.play_shoe_squeak(0.95 if is_dive_tier else 0.72)
+			_sfx.play_shoe_squeak(0.95)
 		if _court_effects != null:
-			_court_effects.spawn_foot_scuff(_player_fw.position_xz, is_dive_tier)
+			_court_effects.spawn_foot_scuff(_player_fw.position_xz, true)
 		if _callouts != null:
 			var p3: Vector3 = Vector3(_player_fw.position_xz.x, 1.35, _player_fw.position_xz.y)
-			if is_dive_tier:
-				_callouts.spawn("DIVE SAVE!", p3, Color("#FF9800"), 1.05)
-			elif _player_fw.sidestep_tilt_timer > 0.0:
-				_callouts.spawn("SIDESTEP TILT!", p3, Color("#FFD54F"), 0.95)
+			_callouts.spawn("DIVE SAVE!", p3, Color("#FF9800"), 1.05)
 	elif _player_fw.wrong_footed_timer > prev_p_wf + 0.05:
 		if _sfx != null:
 			_sfx.play_shoe_squeak(0.85)
@@ -565,8 +589,9 @@ func _step_interactive_players(dt: float) -> void:
 		_player_rig.sync_footwork(_player_fw, dt)
 	_sync_controlling_strike_zone(p_eval)
 
-	if _court_mode == CourtMode.AI_MATCH and _ai_demo_mode and demo_player_dec.get("should_strike", false) and _player_hit_cooldown <= 0.0 and _rally_state.phase == RallyState.Phase.IN_RALLY:
+	if _court_mode == CourtMode.AI_VS_AI and demo_player_dec.get("should_strike", false) and _player_hit_cooldown <= 0.0 and _rally_state.phase == RallyState.Phase.IN_RALLY:
 		var dp_req: ShotRequest = demo_player_dec["shot_request"]
+		dp_req.ball_speed_mult = _game_config.ball_speed_mult_for_request(dp_req, false)
 		var dp_eval: StrikeReachEval = demo_player_dec["reach_eval"]
 		var dp_res: ShotResult = ShotSolver.solve(dp_req)
 		_player_fw = PlayerFootworkSim.apply_contact_result(_player_fw, dp_eval)
@@ -577,27 +602,29 @@ func _step_interactive_players(dt: float) -> void:
 		if _player_rig != null:
 			_player_rig.play_shot(dp_req, dp_res, dp_eval.is_backhand)
 
-	if _court_mode == CourtMode.AI_MATCH:
+	if _is_match_mode():
 		var ai_diff: float = _ai_difficulty_value()
 		var ai_rub: RubberProfile = _active_ai_rubber()
 		var ai_dec: Dictionary = AiOpponentSim.decide(_opp_fw, _ball_state, _rally_state.rally_hits, ai_diff, _player_fw.position_xz, ai_rub)
 		_opp_fw.stance = ai_dec["desired_stance"] as TableSpec.Stance
 		var prev_ai_tier: PlayerFootworkState.Tier = _opp_fw.tier
 		_opp_fw = PlayerFootworkSim.step(_opp_fw, ai_dec["footwork_input"], dt)
-		if (_opp_fw.tier == PlayerFootworkState.Tier.SIDESTEP or _opp_fw.tier == PlayerFootworkState.Tier.DIVE) and _opp_fw.tier != prev_ai_tier:
+		if _opp_fw.tier == PlayerFootworkState.Tier.DIVE and _opp_fw.tier != prev_ai_tier:
 			if _sfx != null:
 				_sfx.play_shoe_squeak(0.55)
 			if _court_effects != null:
-				_court_effects.spawn_foot_scuff(_opp_fw.position_xz, _opp_fw.tier == PlayerFootworkState.Tier.DIVE)
+				_court_effects.spawn_foot_scuff(_opp_fw.position_xz, true)
 		if _opp_rig != null:
 			_opp_rig.sync_footwork(_opp_fw, dt)
 		if ai_dec["should_strike"] and _opp_hit_cooldown <= 0.0 and _rally_state.phase == RallyState.Phase.IN_RALLY:
 			var ai_req: ShotRequest = ai_dec["shot_request"]
+			ai_req.ball_speed_mult = _game_config.ball_speed_mult_for_request(ai_req, false)
 			var ai_eval: StrikeReachEval = ai_dec["reach_eval"]
 			var ai_res: ShotResult = ShotSolver.solve(ai_req)
 			_opp_fw = PlayerFootworkSim.apply_contact_result(_opp_fw, ai_eval)
 			_opp_hit_cooldown = 0.28
 			_apply_shot_to_ball(ai_req, ai_res, TableSpec.CourtSide.OPPONENT)
+			_spawn_opponent_shot_callout(ai_req, ai_res, false)
 			_rally_state = RallyRules.on_shot_hit(_rally_state, TableSpec.CourtSide.OPPONENT, ai_res.quality)
 			_rally_stats.record_shot(TableSpec.CourtSide.OPPONENT, ai_res, _rally_state.rally_hits)
 			_queued_split_step = true
@@ -610,17 +637,38 @@ func _step_interactive_players(dt: float) -> void:
 			_opp_rig.sync_footwork(_opp_fw, dt)
 
 
-func _step_ball_once() -> void:
-	if _court_mode == CourtMode.AI_MATCH and _rally_state.phase != RallyState.Phase.IN_RALLY:
+func _spawn_opponent_shot_callout(req: ShotRequest, res: ShotResult, is_serve: bool = false) -> void:
+	if _callouts == null:
 		return
+	var desc: Dictionary = SpinAura.describe_shot_and_spin(req, res, is_serve)
+	_callouts.spawn(
+		String(desc["callout"]),
+		Vector3(clampf(_opp_fw.position_xz.x, -0.45, 0.45), 1.06, -0.78),
+		desc["color"] as Color,
+		1.12,
+		1.65,
+		0.12,
+		&"opponent_shot"
+	)
+
+
+func _step_ball_once() -> void:
+	if _is_match_mode():
+		if _rally_state.phase == RallyState.Phase.WAITING_SERVE:
+			return
+		if _rally_state.phase != RallyState.Phase.IN_RALLY and _ball_state.position.length() > 7.0:
+			return
 
 	var pre_vel: Vector3 = _ball_state.velocity
 	var result: StepResult = BallPhysics.step(_ball_state, TableSpec.FIXED_DT)
 	_ball_state = result.state
 	_append_trail_point(_ball_state.position)
 
+	var in_active_rally: bool = (not _is_match_mode()) or _rally_state.phase == RallyState.Phase.IN_RALLY
+
 	for ev: CollisionEvent in result.events:
-		_rally_stats.record_event(ev)
+		if in_active_rally:
+			_rally_stats.record_event(ev)
 		if ev.contact_type == TableSpec.ContactType.TABLE_SURFACE or ev.contact_type == TableSpec.ContactType.TABLE_EDGE:
 			var is_edge: bool = ev.contact_type == TableSpec.ContactType.TABLE_EDGE
 			if _sfx != null:
@@ -636,7 +684,7 @@ func _step_ball_once() -> void:
 				_bounce_marker.visible = true
 				if _court_mode == CourtMode.SHOWCASE:
 					_update_hud()
-			if is_edge:
+			if is_edge and in_active_rally:
 				_last_player_shot_label = "EDGE BALL!"
 				if _callouts != null:
 					_callouts.spawn("EDGE BALL!", ev.position, Color("#FFD54F"), 1.25)
@@ -646,37 +694,63 @@ func _step_ball_once() -> void:
 				_sfx.play_net_hit(is_cord)
 			if _court_effects != null:
 				_court_effects.trigger_net_vibration(clampf(pre_vel.length() / 10.0, 0.4, 1.4))
-			if is_cord:
+			if is_cord and in_active_rally:
 				_last_player_shot_label = "NET CORD!"
 				if _callouts != null:
 					_callouts.spawn("NET CORD!", ev.position, Color("#66E0FF"), 1.0)
 		elif ev.contact_type == TableSpec.ContactType.FLOOR and _post_bounce_timer < 0.0:
 			_post_bounce_timer = 0.0
 
-	if _court_mode == CourtMode.AI_MATCH:
-		var prev_phase: RallyState.Phase = _rally_state.phase
-		_rally_state = RallyRules.evaluate_ball_events(_rally_state, _ball_state, result.events)
-		if prev_phase == RallyState.Phase.IN_RALLY and _rally_state.phase != RallyState.Phase.IN_RALLY:
-			_point_reset_timer = 0.0
-			_ball_state.is_live = false
-			if _rally_state.phase == RallyState.Phase.LET_SERVE:
-				_last_player_shot_label = "LET SERVE! Replaying..."
-				if _callouts != null:
-					_callouts.spawn("LET SERVE!", Vector3(0.0, 1.20, 0.0), Color("#FFD54F"), 1.3)
-				if _sfx != null:
-					_sfx.play_let_cue()
-			elif _sfx != null:
-				_sfx.play_point_cue(_rally_state.last_point_winner == TableSpec.CourtSide.PLAYER)
+	if _is_match_mode():
+		if _rally_state.phase == RallyState.Phase.IN_RALLY:
+			var prev_phase: RallyState.Phase = _rally_state.phase
+			_rally_state = RallyRules.evaluate_ball_events(_rally_state, _ball_state, result.events)
+			if prev_phase == RallyState.Phase.IN_RALLY and _rally_state.phase != RallyState.Phase.IN_RALLY:
+				_point_reset_timer = 0.0
+				if _rally_state.phase == RallyState.Phase.LET_SERVE:
+					_last_player_shot_label = "LET SERVE! Replaying..."
+					if _callouts != null:
+						_callouts.spawn("LET SERVE!", Vector3(0.0, 1.32, 0.0), Color("#FFD54F"), 1.45, 1.65)
+					if _sfx != null:
+						_sfx.play_let_cue()
+				else:
+					var player_won: bool = _rally_state.last_point_winner == TableSpec.CourtSide.PLAYER
+					var point_text: String = "PLAYER POINT!" if player_won else "AI POINT!"
+					var point_color: Color = Color("#4ADE80") if player_won else Color("#FF6B6B")
+					if _callouts != null:
+						_callouts.spawn(point_text, Vector3(0.0, 1.32, 0.0), point_color, 1.45, 1.65)
+					if _sfx != null:
+						_sfx.play_point_cue(player_won)
+	elif _court_mode == CourtMode.PRACTICE:
+		if _post_bounce_timer < 0.0:
+			var missed_feed: bool = _ball_state.last_hit_by == TableSpec.CourtSide.OPPONENT and _ball_state.bounces_player_side >= 2
+			var landed_return: bool = _ball_state.last_hit_by == TableSpec.CourtSide.PLAYER and _ball_state.bounces_opponent_side >= 1
+			var dropped_out: bool = (
+				_ball_state.position.y < RallyRules.OUT_OF_PLAY_DROP_Y
+				and _ball_state.velocity.y <= 0.0
+				and not TableSpec.is_within_table_xz(_ball_state.position.x, _ball_state.position.z)
+			)
+			if missed_feed or landed_return or dropped_out or _ball_state.position.length() > 5.0 or not _ball_state.is_live:
+				_post_bounce_timer = 0.0
 	elif _post_bounce_timer < 0.0 and (_ball_state.position.length() > 5.0 or not _ball_state.is_live):
 		_post_bounce_timer = 0.0
 
 
 func _cycle_court_mode() -> void:
-	_court_mode = ((_court_mode as int) + 1) % 3 as CourtMode
+	_set_court_mode((((_court_mode as int) + 1) % 4) as CourtMode)
+
+
+func _set_court_mode(target_mode: CourtMode) -> void:
+	_court_mode = target_mode
 	_focus_enabled = false
 	_stroke_charge_active = false
 	_stroke_committed_this_hold = false
 	_swipe_samples.clear()
+	_point_reset_timer = -1.0
+	_post_bounce_timer = -1.0
+	_serve_toss_active = false
+	if _replay_active:
+		_replay_active = false
 	_sync_rig_speed_scale()
 	var prev_stance: TableSpec.Stance = _player_fw.stance
 	_player_fw = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
@@ -690,20 +764,27 @@ func _cycle_court_mode() -> void:
 		_opp_rig.rotation_degrees = Vector3.ZERO
 
 	_sync_controlling_strike_zone()
+	_sync_mode_buttons_ui()
+	_sync_practice_panel_ui()
 
 	match _court_mode:
 		CourtMode.SHOWCASE:
 			_fire_preset(_current_preset, false, true)
-		CourtMode.BALL_MACHINE:
+		CourtMode.PRACTICE:
 			_camera_index = 0
 			_apply_camera_preset()
 			_machine_feed_count = 0
-			_last_player_shot_label = "Ball Machine active - move with WASD / double-tap Sidestep / Shift Dive"
+			_last_player_shot_label = "WASD move / Shift Dive / Mouse swipe"
 			_fire_ball_machine_feed()
-		CourtMode.AI_MATCH:
+		CourtMode.HUMAN_VS_AI:
 			_camera_index = 0
 			_apply_camera_preset()
 			_reset_match()
+		CourtMode.AI_VS_AI:
+			_camera_index = 0
+			_apply_camera_preset()
+			_reset_match()
+			_start_serve_toss(_rally_state.server)
 	_update_hud()
 
 
@@ -711,7 +792,11 @@ func _select_preset_or_feed(preset_id: int) -> void:
 	_current_preset = preset_id
 	if _court_mode == CourtMode.SHOWCASE:
 		_fire_preset(preset_id, true, true)
-	elif _court_mode == CourtMode.BALL_MACHINE:
+	elif _court_mode == CourtMode.PRACTICE:
+		var singles: Array[DrillManager.DrillType] = DrillManager.all_single_drills()
+		var idx: int = clampi(preset_id - 1, 0, singles.size() - 1)
+		_drill_manager.set_drill(singles[idx])
+		_sync_practice_panel_ui()
 		_fire_ball_machine_feed()
 
 
@@ -722,7 +807,11 @@ func _reset_match() -> void:
 	_point_reset_timer = -1.0
 	_serve_toss_active = false
 	_reset_court_positions_for_serve()
-	_last_player_shot_label = "Press LMB or Enter to serve"
+	_last_player_shot_label = (
+		"AI vs AI exhibition live"
+		if _court_mode == CourtMode.AI_VS_AI
+		else "Move freely with WASD | Press LMB or Enter to serve"
+	)
 	_update_hud()
 
 
@@ -740,7 +829,7 @@ func _reset_court_positions_for_serve() -> void:
 	_bounce_marker.visible = false
 	_ball_state = BallState.new()
 	_ball_state.is_live = false
-	_ball_state.position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.22, 1.35 if _rally_state.server == TableSpec.CourtSide.PLAYER else -1.35)
+	_update_held_serve_ball()
 
 
 func _start_serve_toss(striker: TableSpec.CourtSide) -> void:
@@ -748,13 +837,21 @@ func _start_serve_toss(striker: TableSpec.CourtSide) -> void:
 	_serve_toss_timer = 0.0
 	_serve_toss_striker = striker
 	if striker == TableSpec.CourtSide.PLAYER:
-		_serve_toss_origin = Vector3(clampf(_player_fw.position_xz.x + 0.04, -0.68, 0.68), TableSpec.TABLE_HEIGHT + 0.16, 1.48)
+		_serve_toss_origin = Vector3(
+			clampf(_player_fw.position_xz.x - 0.04, -0.82, 0.82),
+			TableSpec.TABLE_HEIGHT + 0.16,
+			maxf(_player_fw.position_xz.y - 0.30, TableSpec.HALF_LENGTH + 0.08)
+		)
 		if _player_rig != null:
-			_player_rig.play_action(&"serve_toss_stroke", 0.06, false)
+			_player_rig.play_action(&"serve_toss_stroke", 0.06, false, 0.44)
 	else:
-		_serve_toss_origin = Vector3(clampf(_opp_fw.position_xz.x - 0.04, -0.68, 0.68), TableSpec.TABLE_HEIGHT + 0.16, -1.48)
+		_serve_toss_origin = Vector3(
+			clampf(_opp_fw.position_xz.x + 0.04, -0.82, 0.82),
+			TableSpec.TABLE_HEIGHT + 0.16,
+			minf(_opp_fw.position_xz.y + 0.30, -(TableSpec.HALF_LENGTH + 0.08))
+		)
 		if _opp_rig != null:
-			_opp_rig.play_action(&"serve_toss_stroke", 0.06, false)
+			_opp_rig.play_action(&"serve_toss_stroke", 0.06, false, 0.44)
 	_ball_state = BallState.new()
 	_ball_state.is_live = false
 	_ball_state.position = _serve_toss_origin
@@ -764,6 +861,12 @@ func _start_serve_toss(striker: TableSpec.CourtSide) -> void:
 
 func _step_serve_toss(dt: float) -> void:
 	_serve_toss_timer += dt
+	if _serve_toss_striker == TableSpec.CourtSide.PLAYER:
+		var live_x: float = clampf(_player_fw.position_xz.x + 0.02, -0.82, 0.82)
+		var live_z: float = maxf(_player_fw.position_xz.y - 0.28, TableSpec.HALF_LENGTH + 0.08)
+		var follow_alpha: float = clampf(1.0 - exp(-7.5 * dt), 0.0, 1.0)
+		_serve_toss_origin.x = lerpf(_serve_toss_origin.x, live_x, follow_alpha)
+		_serve_toss_origin.z = lerpf(_serve_toss_origin.z, live_z, follow_alpha)
 	var toss_v0: float = 2.35
 	var y_off: float = toss_v0 * _serve_toss_timer - 0.5 * TableSpec.GRAVITY * _serve_toss_timer * _serve_toss_timer
 	_ball_state.position = Vector3(_serve_toss_origin.x, maxf(TableSpec.TABLE_HEIGHT + 0.14, _serve_toss_origin.y + y_off), _serve_toss_origin.z)
@@ -779,7 +882,11 @@ func _player_serve() -> void:
 	_replay_buffer.clear()
 	var req: ShotRequest = ShotRequest.new()
 	req.striker = TableSpec.CourtSide.PLAYER
-	req.contact_position = Vector3(clampf(_player_fw.position_xz.x + 0.14, -0.68, 0.68), TableSpec.TABLE_HEIGHT + 0.24, 1.48)
+	req.contact_position = Vector3(
+		clampf(_player_fw.position_xz.x + 0.12, -0.82, 0.82),
+		TableSpec.TABLE_HEIGHT + 0.24,
+		maxf(_player_fw.position_xz.y - 0.28, TableSpec.HALF_LENGTH + 0.08)
+	)
 	req.target_xz = _aim_target_xz
 	req.in_sweet_spot = true
 	req.balance = _player_fw.balance
@@ -809,6 +916,7 @@ func _player_serve() -> void:
 			req.stroke_speed = 0.95
 			req.stroke_distance = 0.92
 			req.target_xz = Vector2(_aim_target_xz.x, clampf(_aim_target_xz.y, -1.24, -1.02))
+	req.ball_speed_mult = _game_config.ball_speed_mult_for_request(req, true)
 	var res: ShotResult = ShotSolver.solve_serve(req)
 	_apply_shot_to_ball(req, res, TableSpec.CourtSide.PLAYER, true)
 	_rally_state = RallyRules.begin_rally(_rally_state)
@@ -822,8 +930,10 @@ func _ai_serve() -> void:
 	var pts: int = _rally_state.player_score + _rally_state.opponent_score + _rally_state.let_count
 	var req: ShotRequest = AiOpponentSim.build_serve_request(_opp_fw, pts, _ai_difficulty_value())
 	req.rubber = _active_ai_rubber()
+	req.ball_speed_mult = _game_config.ball_speed_mult_for_request(req, true)
 	var res: ShotResult = ShotSolver.solve_serve(req)
 	_apply_shot_to_ball(req, res, TableSpec.CourtSide.OPPONENT, true)
+	_spawn_opponent_shot_callout(req, res, true)
 	_rally_state = RallyRules.begin_rally(_rally_state)
 	_rally_stats.record_shot(TableSpec.CourtSide.OPPONENT, res, _rally_state.rally_hits)
 	_queued_split_step = true
@@ -926,77 +1036,18 @@ func _fire_ball_machine_feed() -> void:
 	_bounce_marker.visible = false
 	_trail_points.clear()
 
-	var req: ShotRequest = ShotRequest.new()
-	if _drill_manager.active_drill != DrillManager.DrillType.FREE_FEED:
-		var feed_data: Dictionary = _drill_manager.next_feed_request()
-		req = feed_data["request"] as ShotRequest
-		_last_preset_name = "%s | %s" % [DrillManager.drill_name(_drill_manager.active_drill), String(feed_data["cue"])]
-	else:
-		req.striker = TableSpec.CourtSide.OPPONENT
-		req.contact_position = Vector3(0.0, 1.02, -1.32)
-		var side_x: float = 0.52 if (_machine_feed_count % 2 == 0) else -0.52
-		req.target_xz = Vector2(side_x, 0.96)
-		req.balance = 1.0
-		req.timing_error = 0.0
-
-		match _current_preset:
-			1:
-				_last_preset_name = "Feed 1: Heavy Topspin Loop"
-				req.mode = TableSpec.ShotMode.DRIVE
-				req.topspin_input = 0.95
-				req.stroke_speed = 0.68
-			2:
-				_last_preset_name = "Feed 2: Heavy Backspin Chop"
-				req.mode = TableSpec.ShotMode.CHOP
-				req.topspin_input = -1.0
-				req.stroke_speed = 0.72
-			3:
-				_last_preset_name = "Feed 3: Right Sidespin Curve"
-				req.mode = TableSpec.ShotMode.DRIVE
-				req.topspin_input = 0.20
-				req.sidespin_input = 1.0
-				req.stroke_speed = 0.66
-			4:
-				_last_preset_name = "Feed 4: Left Sidespin Curve"
-				req.mode = TableSpec.ShotMode.DRIVE
-				req.topspin_input = 0.20
-				req.sidespin_input = -1.0
-				req.stroke_speed = 0.66
-			5:
-				_last_preset_name = "Feed 5: Wide Angle Footwork Drill"
-				req.mode = TableSpec.ShotMode.DRIVE
-				req.topspin_input = 0.75
-				req.sidespin_input = 0.85 if side_x > 0.0 else -0.85
-				req.target_xz = Vector2(0.66 if side_x > 0.0 else -0.66, 0.88)
-				req.stroke_speed = 0.74
-			6:
-				_last_preset_name = "Feed 6: Short Net Push"
-				req.mode = TableSpec.ShotMode.PUSH
-				req.topspin_input = -0.85
-				req.stroke_distance = 0.20
-				req.stroke_speed = 0.70
-			7:
-				_last_preset_name = "Feed 7: Deep Backspin Push"
-				req.mode = TableSpec.ShotMode.PUSH
-				req.topspin_input = -0.85
-				req.stroke_distance = 0.88
-				req.stroke_speed = 0.74
-			8:
-				_last_preset_name = "Feed 8: High Pop-Up (Smash Drill!)"
-				req.mode = TableSpec.ShotMode.CHOP
-				req.topspin_input = -0.20
-				req.stroke_speed = 0.35
-				req.target_xz = Vector2(0.15 * signf(side_x), 0.72)
-			_:
-				_last_preset_name = "Feed 9: Fast Flat Counter"
-				req.mode = TableSpec.ShotMode.FLAT_HIT
-				req.stroke_speed = 0.72
+	var feed_data: Dictionary = _drill_manager.next_feed_request()
+	var req: ShotRequest = feed_data["request"] as ShotRequest
+	req.ball_speed_mult = _game_config.ball_speed_mult_for_request(req, false)
+	_last_preset_name = "%s | %s" % [DrillManager.drill_name(_drill_manager.active_drill), String(feed_data["cue"])]
 
 	var res: ShotResult = ShotSolver.solve(req)
 	_apply_shot_to_ball(req, res, TableSpec.CourtSide.OPPONENT)
+	_spawn_opponent_shot_callout(req, res, false)
 	_queued_split_step = true
 	if _opp_rig != null:
 		_opp_rig.play_shot(req, res, false)
+	_sync_practice_panel_ui()
 
 
 func _spin_key_for_mouse_button(button_index: MouseButton) -> StringName:
@@ -1103,7 +1154,7 @@ func _commit_player_swing(mouse_pos: Vector2) -> void:
 	_last_swipe_stroke_speed = float(gesture["stroke_speed"])
 	_sync_input_assessment_ui()
 
-	if _court_mode == CourtMode.SHOWCASE:
+	if _court_mode == CourtMode.SHOWCASE or _court_mode == CourtMode.AI_VS_AI:
 		return
 
 	var p_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(_player_fw, _ball_state.position)
@@ -1157,9 +1208,9 @@ func _execute_player_strike(p_eval: StrikeReachEval, gesture: Dictionary) -> voi
 	req.stroke_speed = float(gesture["stroke_speed"])
 	req.stroke_distance = float(gesture["stroke_distance"])
 	req.in_sweet_spot = p_eval.in_sweet_spot
-	req.sidestep_tilted = p_eval.sidestep_tilted
 	req.balance = p_eval.effective_balance
 	req.rubber = _active_rubber()
+	req.ball_speed_mult = _game_config.ball_speed_mult_for_request(req, false)
 	req.timing_window_scale = _game_config.timing_window_scale()
 	req.early_rise_timing_mult = _game_config.early_rise_timing_mult()
 	req.timing_error = StrokeGestureSolver.compute_timing_error(
@@ -1172,10 +1223,11 @@ func _execute_player_strike(p_eval: StrikeReachEval, gesture: Dictionary) -> voi
 	var res: ShotResult = ShotSolver.solve(req)
 	_player_fw = PlayerFootworkSim.apply_contact_result(_player_fw, p_eval)
 	_apply_shot_to_ball(req, res, TableSpec.CourtSide.PLAYER)
-	if _court_mode == CourtMode.AI_MATCH:
+	if _is_match_mode():
 		_rally_state = RallyRules.on_shot_hit(_rally_state, TableSpec.CourtSide.PLAYER, res.quality)
-	elif _court_mode == CourtMode.BALL_MACHINE:
+	elif _court_mode == CourtMode.PRACTICE:
 		_drill_manager.record_return(res.quality)
+		_sync_practice_panel_ui()
 	_rally_stats.record_shot(TableSpec.CourtSide.PLAYER, res, _rally_state.rally_hits)
 
 	if res.is_smash or (res.quality == TableSpec.ShotQuality.SWEET_SPOT and res.launch_velocity.length() > 13.5):
@@ -1266,19 +1318,6 @@ func _read_wasd_vector() -> Vector2:
 	if Input.is_key_pressed(KEY_D):
 		v.x += 1.0
 	return v.normalized() if v.length() > 1.0 else v
-
-
-func _dir_for_wasd_key(code: Key) -> Vector2:
-	match code:
-		KEY_W:
-			return Vector2(0.0, -1.0)
-		KEY_S:
-			return Vector2(0.0, 1.0)
-		KEY_A:
-			return Vector2(-1.0, 0.0)
-		KEY_D:
-			return Vector2(1.0, 0.0)
-	return Vector2.ZERO
 
 
 func _current_lateral_bias() -> float:
@@ -1393,7 +1432,6 @@ func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true, clear_ins
 			req.topspin_input = 0.15
 			req.sidespin_input = 1.0
 			req.stroke_speed = 0.80
-			req.sidestep_tilted = true
 			req.target_xz = Vector2(0.22, -0.95)
 		4:
 			_last_preset_name = "4: Left Sidespin Hook + Bounce Kick (Magenta)"
@@ -1401,7 +1439,6 @@ func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true, clear_ins
 			req.topspin_input = 0.15
 			req.sidespin_input = -1.0
 			req.stroke_speed = 0.80
-			req.sidestep_tilted = true
 			req.target_xz = Vector2(-0.22, -0.95)
 		5:
 			_last_preset_name = "5: Slow High-Spin Loop vs Heavy Backspin"
@@ -1445,6 +1482,7 @@ func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true, clear_ins
 			req.balance = 0.22
 			req.target_xz = Vector2(0.0, -0.90)
 
+	req.ball_speed_mult = _game_config.ball_speed_mult_for_request(req, false)
 	_last_request = req
 	_last_result = ShotSolver.solve(req)
 	_active_shot_dir_z = -1.0
@@ -1647,6 +1685,23 @@ func _on_speed_slider_changed(val: float) -> void:
 		_set_game_speed_level(lvl)
 
 
+func _change_move_speed(delta_level: int) -> void:
+	_set_move_speed_level(_game_config.move_speed_level + delta_level)
+
+
+func _set_move_speed_level(level: int) -> void:
+	_game_config.set_move_speed_level(level)
+	_save_game_config()
+	_sync_config_controls_ui()
+	_update_hud()
+
+
+func _on_move_speed_slider_changed(val: float) -> void:
+	var lvl: int = int(roundf(val))
+	if lvl != _game_config.move_speed_level:
+		_set_move_speed_level(lvl)
+
+
 func _change_swipe_sensitivity(delta_level: int) -> void:
 	_set_swipe_sensitivity_level(_game_config.swipe_sensitivity_level + delta_level)
 
@@ -1681,11 +1736,40 @@ func _on_strict_slider_changed(val: float) -> void:
 		_set_timing_strictness_level(lvl)
 
 
+func _change_shot_speed(cat: GameConfig.ShotSpeedCategory, delta_level: int) -> void:
+	_set_shot_speed_level(cat, _game_config.get_shot_speed_level(cat) + delta_level)
+
+
+func _set_shot_speed_level(cat: GameConfig.ShotSpeedCategory, level: int) -> void:
+	_game_config.set_shot_speed_level(cat, level)
+	_save_game_config()
+	_sync_config_controls_ui()
+	_update_hud()
+
+
+func _on_shot_speed_slider_changed(val: float, cat: GameConfig.ShotSpeedCategory) -> void:
+	var lvl: int = int(roundf(val))
+	if lvl != _game_config.get_shot_speed_level(cat):
+		_set_shot_speed_level(cat, lvl)
+
+
+func _reset_config_defaults() -> void:
+	_game_config.reset_defaults()
+	_save_game_config()
+	_sync_rig_speed_scale()
+	_sync_config_controls_ui()
+	_update_hud()
+
+
 func _sync_config_controls_ui() -> void:
 	if _speed_slider != null and int(roundf(_speed_slider.value)) != _game_config.speed_level:
 		_speed_slider.set_value_no_signal(float(_game_config.speed_level))
 	if _speed_value_label != null:
 		_speed_value_label.text = "%d/10 (%.2fx)" % [_game_config.speed_level, _game_config.time_scale()]
+	if _move_speed_slider != null and int(roundf(_move_speed_slider.value)) != _game_config.move_speed_level:
+		_move_speed_slider.set_value_no_signal(float(_game_config.move_speed_level))
+	if _move_speed_value_label != null:
+		_move_speed_value_label.text = "%d/10 (%.2fx)" % [_game_config.move_speed_level, _game_config.move_speed_scale()]
 	if _sens_slider != null and int(roundf(_sens_slider.value)) != _game_config.swipe_sensitivity_level:
 		_sens_slider.set_value_no_signal(float(_game_config.swipe_sensitivity_level))
 	if _sens_value_label != null:
@@ -1694,17 +1778,26 @@ func _sync_config_controls_ui() -> void:
 		_strict_slider.set_value_no_signal(float(_game_config.timing_strictness_level))
 	if _strict_value_label != null:
 		_strict_value_label.text = "%d/10 (Early %.2fx)" % [_game_config.timing_strictness_level, _game_config.early_rise_timing_mult()]
+	for cat_key: Variant in _shot_speed_sliders.keys():
+		var cat: GameConfig.ShotSpeedCategory = int(cat_key) as GameConfig.ShotSpeedCategory
+		var slider: HSlider = _shot_speed_sliders[cat_key] as HSlider
+		var val_lbl: Label = _shot_speed_value_labels[cat_key] as Label
+		var lvl: int = _game_config.get_shot_speed_level(cat)
+		if slider != null and int(roundf(slider.value)) != lvl:
+			slider.set_value_no_signal(float(lvl))
+		if val_lbl != null:
+			val_lbl.text = "%d/10 (%.2fx)" % [lvl, _game_config.shot_speed_scale(cat)]
 	if _hud_config_btn != null and _config_panel != null:
 		_hud_config_btn.text = "Config [Tab] ▲" if _config_panel.visible else "Config [Tab] ▼"
 	if _hud_config_summary != null:
 		var stance_name: String = TableSpec.Stance.keys()[_player_fw.stance]
-		_hud_config_summary.text = "Stance [Q/E/R]: %s | Swipe: %s (%.0f px/s) | Spd %d | Sens %d | Strict %d" % [
+		_hud_config_summary.text = "Stance [Q/E/R]: %s | Swipe: %s (%.0f px/s) | Spd %d | Move %d | Top %d" % [
 			stance_name,
 			_last_swipe_band,
 			_last_swipe_px_s,
 			_game_config.speed_level,
-			_game_config.swipe_sensitivity_level,
-			_game_config.timing_strictness_level,
+			_game_config.move_speed_level,
+			_game_config.topspin_speed_level,
 		]
 
 
@@ -1731,15 +1824,29 @@ func _load_game_config() -> void:
 	var cfg: ConfigFile = ConfigFile.new()
 	if cfg.load(_CONFIG_FILE_PATH) == OK:
 		_game_config.set_speed_level(int(cfg.get_value("gameplay", "speed_level", GameConfig.DEFAULT_SPEED_LEVEL)))
+		_game_config.set_move_speed_level(int(cfg.get_value("gameplay", "move_speed_level", GameConfig.DEFAULT_MOVE_SPEED_LEVEL)))
 		_game_config.set_swipe_sensitivity_level(int(cfg.get_value("gameplay", "swipe_sensitivity_level", GameConfig.DEFAULT_SWIPE_SENSITIVITY_LEVEL)))
 		_game_config.set_timing_strictness_level(int(cfg.get_value("gameplay", "timing_strictness_level", GameConfig.DEFAULT_TIMING_STRICTNESS_LEVEL)))
+		_game_config.set_shot_speed_level(GameConfig.ShotSpeedCategory.TOPSPIN, int(cfg.get_value("gameplay", "topspin_speed_level", GameConfig.DEFAULT_TOPSPIN_SPEED_LEVEL)))
+		_game_config.set_shot_speed_level(GameConfig.ShotSpeedCategory.SIDESPIN, int(cfg.get_value("gameplay", "sidespin_speed_level", GameConfig.DEFAULT_SIDESPIN_SPEED_LEVEL)))
+		_game_config.set_shot_speed_level(GameConfig.ShotSpeedCategory.CHOP, int(cfg.get_value("gameplay", "chop_speed_level", GameConfig.DEFAULT_CHOP_SPEED_LEVEL)))
+		_game_config.set_shot_speed_level(GameConfig.ShotSpeedCategory.PUSH, int(cfg.get_value("gameplay", "push_speed_level", GameConfig.DEFAULT_PUSH_SPEED_LEVEL)))
+		_game_config.set_shot_speed_level(GameConfig.ShotSpeedCategory.FLAT_SMASH, int(cfg.get_value("gameplay", "flat_smash_speed_level", GameConfig.DEFAULT_FLAT_SMASH_SPEED_LEVEL)))
+		_game_config.set_shot_speed_level(GameConfig.ShotSpeedCategory.SERVE, int(cfg.get_value("gameplay", "serve_speed_level", GameConfig.DEFAULT_SERVE_SPEED_LEVEL)))
 
 
 func _save_game_config() -> void:
 	var cfg: ConfigFile = ConfigFile.new()
 	cfg.set_value("gameplay", "speed_level", _game_config.speed_level)
+	cfg.set_value("gameplay", "move_speed_level", _game_config.move_speed_level)
 	cfg.set_value("gameplay", "swipe_sensitivity_level", _game_config.swipe_sensitivity_level)
 	cfg.set_value("gameplay", "timing_strictness_level", _game_config.timing_strictness_level)
+	cfg.set_value("gameplay", "topspin_speed_level", _game_config.topspin_speed_level)
+	cfg.set_value("gameplay", "sidespin_speed_level", _game_config.sidespin_speed_level)
+	cfg.set_value("gameplay", "chop_speed_level", _game_config.chop_speed_level)
+	cfg.set_value("gameplay", "push_speed_level", _game_config.push_speed_level)
+	cfg.set_value("gameplay", "flat_smash_speed_level", _game_config.flat_smash_speed_level)
+	cfg.set_value("gameplay", "serve_speed_level", _game_config.serve_speed_level)
 	cfg.save(_CONFIG_FILE_PATH)
 
 
@@ -1922,12 +2029,114 @@ func _apply_camera_preset() -> void:
 		_player_rig.set_body_silhouette_alpha(_BEHIND_CAMERA_BODY_ALPHA if _camera_index == 0 else 1.0)
 
 
+func _apply_pill_button_style(btn: Button, active: bool) -> void:
+	var normal_sb: StyleBoxFlat = StyleBoxFlat.new()
+	normal_sb.bg_color = Color(0.14, 0.44, 0.72, 0.94) if active else Color(0.12, 0.16, 0.24, 0.85)
+	normal_sb.border_color = Color(0.45, 0.86, 1.0, 1.0) if active else Color(0.28, 0.38, 0.54, 0.65)
+	normal_sb.set_border_width_all(1)
+	normal_sb.set_corner_radius_all(5)
+	normal_sb.content_margin_left = 10.0
+	normal_sb.content_margin_right = 10.0
+	normal_sb.content_margin_top = 3.0
+	normal_sb.content_margin_bottom = 3.0
+	var hover_sb: StyleBoxFlat = normal_sb.duplicate() as StyleBoxFlat
+	hover_sb.bg_color = normal_sb.bg_color.lightened(0.10)
+	btn.add_theme_stylebox_override("normal", normal_sb)
+	btn.add_theme_stylebox_override("hover", hover_sb)
+	btn.add_theme_stylebox_override("pressed", hover_sb)
+
+
+func _sync_mode_buttons_ui() -> void:
+	for mode_key: Variant in _mode_buttons.keys():
+		var btn: Button = _mode_buttons[mode_key] as Button
+		if btn != null:
+			_apply_pill_button_style(btn, int(mode_key) == (_court_mode as int))
+
+
+func _on_practice_category_selected(use_combos: bool) -> void:
+	if use_combos:
+		if not DrillManager.is_combination(_drill_manager.active_drill):
+			_drill_manager.set_drill(DrillManager.all_combo_drills()[0])
+	else:
+		if DrillManager.is_combination(_drill_manager.active_drill):
+			_drill_manager.set_drill(DrillManager.all_single_drills()[0])
+	_sync_practice_panel_ui()
+	if _court_mode == CourtMode.PRACTICE:
+		_fire_ball_machine_feed()
+		_update_hud()
+
+
+func _on_practice_dropdown_selected(index: int) -> void:
+	var list: Array[DrillManager.DrillType] = (
+		DrillManager.all_combo_drills()
+		if _practice_dropdown_is_combo
+		else DrillManager.all_single_drills()
+	)
+	if index < 0 or index >= list.size():
+		return
+	_drill_manager.set_drill(list[index])
+	_sync_practice_panel_ui()
+	if _court_mode == CourtMode.PRACTICE:
+		_fire_ball_machine_feed()
+		_update_hud()
+
+
+func _step_practice_drill_in_category(delta_idx: int) -> void:
+	var is_combo: bool = DrillManager.is_combination(_drill_manager.active_drill)
+	var list: Array[DrillManager.DrillType] = (
+		DrillManager.all_combo_drills()
+		if is_combo
+		else DrillManager.all_single_drills()
+	)
+	var cur_idx: int = list.find(_drill_manager.active_drill)
+	if cur_idx < 0:
+		cur_idx = 0
+	var next_idx: int = posmod(cur_idx + delta_idx, list.size())
+	_drill_manager.set_drill(list[next_idx])
+	_sync_practice_panel_ui()
+	if _court_mode == CourtMode.PRACTICE:
+		_fire_ball_machine_feed()
+		_update_hud()
+
+
+func _sync_practice_panel_ui() -> void:
+	if _practice_panel == null:
+		return
+	_practice_panel.visible = _court_mode == CourtMode.PRACTICE
+	var is_combo: bool = DrillManager.is_combination(_drill_manager.active_drill)
+	if _practice_single_btn != null:
+		_apply_pill_button_style(_practice_single_btn, not is_combo)
+	if _practice_combo_btn != null:
+		_apply_pill_button_style(_practice_combo_btn, is_combo)
+	if _practice_dropdown != null:
+		var list: Array[DrillManager.DrillType] = (
+			DrillManager.all_combo_drills()
+			if is_combo
+			else DrillManager.all_single_drills()
+		)
+		if (not _practice_dropdown_populated) or _practice_dropdown_is_combo != is_combo:
+			_practice_dropdown.clear()
+			for d: DrillManager.DrillType in list:
+				_practice_dropdown.add_item(DrillManager.drill_name(d))
+			_practice_dropdown_is_combo = is_combo
+			_practice_dropdown_populated = true
+		var target_idx: int = list.find(_drill_manager.active_drill)
+		if target_idx >= 0 and _practice_dropdown.selected != target_idx:
+			_practice_dropdown.select(target_idx)
+	if _practice_streak_label != null:
+		_practice_streak_label.text = "Streak %d | Best %d | Rating: %s" % [
+			_drill_manager.streak,
+			_drill_manager.best_streak,
+			_drill_manager.rating_label(),
+		]
+
+
 func _build_hud() -> void:
 	var layer: CanvasLayer = CanvasLayer.new()
 	add_child(layer)
 
 	var style: StyleBoxFlat = StyleBoxFlat.new()
-	style.bg_color = Color(0.06, 0.08, 0.13, 0.82)
+	style.bg_color = Color(0.06, 0.08, 0.13, 0.84)
 	style.border_color = Color(0.24, 0.42, 0.68, 0.65)
 	style.set_border_width_all(1)
 	style.set_corner_radius_all(8)
@@ -1948,6 +2157,28 @@ func _build_hud() -> void:
 	hud_vbox.add_theme_constant_override("separation", 5)
 	margin.add_child(hud_vbox)
 
+	var mode_row: HBoxContainer = HBoxContainer.new()
+	mode_row.add_theme_constant_override("separation", 6)
+	hud_vbox.add_child(mode_row)
+
+	var mode_specs: Array[Dictionary] = [
+		{"mode": CourtMode.SHOWCASE, "label": "Showcase"},
+		{"mode": CourtMode.PRACTICE, "label": "Practice"},
+		{"mode": CourtMode.HUMAN_VS_AI, "label": "Human vs AI"},
+		{"mode": CourtMode.AI_VS_AI, "label": "AI vs AI"},
+	]
+	_mode_buttons.clear()
+	for m_spec: Dictionary in mode_specs:
+		var m_val: CourtMode = int(m_spec["mode"]) as CourtMode
+		var m_btn: Button = Button.new()
+		m_btn.text = String(m_spec["label"])
+		m_btn.focus_mode = Control.FOCUS_NONE
+		m_btn.add_theme_font_size_override("font_size", 12)
+		m_btn.pressed.connect(func() -> void: _set_court_mode(m_val))
+		mode_row.add_child(m_btn)
+		_mode_buttons[m_val as int] = m_btn
+	_sync_mode_buttons_ui()
+
 	_hud_label = Label.new()
 	_hud_label.add_theme_font_size_override("font_size", 13)
 	hud_vbox.add_child(_hud_label)
@@ -1967,8 +2198,86 @@ func _build_hud() -> void:
 	_hud_config_summary.add_theme_font_size_override("font_size", 12)
 	compact_bar.add_child(_hud_config_summary)
 
+	_practice_panel = PanelContainer.new()
+	_practice_panel.anchor_left = 1.0
+	_practice_panel.anchor_right = 1.0
+	_practice_panel.offset_left = -364.0
+	_practice_panel.offset_right = -12.0
+	_practice_panel.offset_top = 12.0
+	_practice_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_practice_panel.add_theme_stylebox_override("panel", style)
+	_practice_panel.visible = false
+	layer.add_child(_practice_panel)
+
+	var prac_margin: MarginContainer = MarginContainer.new()
+	prac_margin.add_theme_constant_override("margin_left", 12)
+	prac_margin.add_theme_constant_override("margin_right", 12)
+	prac_margin.add_theme_constant_override("margin_top", 8)
+	prac_margin.add_theme_constant_override("margin_bottom", 8)
+	_practice_panel.add_child(prac_margin)
+
+	var prac_vbox: VBoxContainer = VBoxContainer.new()
+	prac_vbox.add_theme_constant_override("separation", 6)
+	prac_margin.add_child(prac_vbox)
+
+	var prac_title: Label = Label.new()
+	prac_title.text = "PRACTICE SHOT SELECTOR [X / 1-9]"
+	prac_title.add_theme_font_size_override("font_size", 12)
+	prac_vbox.add_child(prac_title)
+
+	var prac_cat_row: HBoxContainer = HBoxContainer.new()
+	prac_cat_row.add_theme_constant_override("separation", 6)
+	prac_vbox.add_child(prac_cat_row)
+
+	_practice_single_btn = Button.new()
+	_practice_single_btn.text = "1-Shot (11)"
+	_practice_single_btn.focus_mode = Control.FOCUS_NONE
+	_practice_single_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_practice_single_btn.add_theme_font_size_override("font_size", 12)
+	_practice_single_btn.pressed.connect(func() -> void: _on_practice_category_selected(false))
+	prac_cat_row.add_child(_practice_single_btn)
+
+	_practice_combo_btn = Button.new()
+	_practice_combo_btn.text = "Combinations (5)"
+	_practice_combo_btn.focus_mode = Control.FOCUS_NONE
+	_practice_combo_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_practice_combo_btn.add_theme_font_size_override("font_size", 12)
+	_practice_combo_btn.pressed.connect(func() -> void: _on_practice_category_selected(true))
+	prac_cat_row.add_child(_practice_combo_btn)
+
+	var prac_nav_row: HBoxContainer = HBoxContainer.new()
+	prac_nav_row.add_theme_constant_override("separation", 5)
+	prac_vbox.add_child(prac_nav_row)
+
+	var prev_btn: Button = Button.new()
+	prev_btn.text = " < "
+	prev_btn.focus_mode = Control.FOCUS_NONE
+	prev_btn.add_theme_font_size_override("font_size", 12)
+	prev_btn.pressed.connect(func() -> void: _step_practice_drill_in_category(-1))
+	prac_nav_row.add_child(prev_btn)
+
+	_practice_dropdown = OptionButton.new()
+	_practice_dropdown.focus_mode = Control.FOCUS_NONE
+	_practice_dropdown.clip_text = true
+	_practice_dropdown.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_practice_dropdown.add_theme_font_size_override("font_size", 12)
+	_practice_dropdown.item_selected.connect(_on_practice_dropdown_selected)
+	prac_nav_row.add_child(_practice_dropdown)
+
+	var next_btn: Button = Button.new()
+	next_btn.text = " > "
+	next_btn.focus_mode = Control.FOCUS_NONE
+	next_btn.add_theme_font_size_override("font_size", 12)
+	next_btn.pressed.connect(func() -> void: _step_practice_drill_in_category(1))
+	prac_nav_row.add_child(next_btn)
+
+	_practice_streak_label = Label.new()
+	_practice_streak_label.add_theme_font_size_override("font_size", 12)
+	prac_vbox.add_child(_practice_streak_label)
+	_sync_practice_panel_ui()
+
 	_config_panel = PanelContainer.new()
-	_config_panel.position = Vector2(12.0, 152.0)
+	_config_panel.position = Vector2(12.0, 186.0)
 	_config_panel.add_theme_stylebox_override("panel", style)
 	_config_panel.visible = false
 	layer.add_child(_config_panel)
@@ -1980,17 +2289,21 @@ func _build_hud() -> void:
 	cfg_margin.add_theme_constant_override("margin_bottom", 8)
 	_config_panel.add_child(cfg_margin)
 
-	var cfg_vbox: VBoxContainer = VBoxContainer.new()
-	cfg_vbox.add_theme_constant_override("separation", 6)
-	cfg_margin.add_child(cfg_vbox)
+	var cfg_cols: HBoxContainer = HBoxContainer.new()
+	cfg_cols.add_theme_constant_override("separation", 18)
+	cfg_margin.add_child(cfg_cols)
 
-	var cfg_title: Label = Label.new()
-	cfg_title.text = "GAMEPLAY CONFIG [Tab to hide]"
-	cfg_title.add_theme_font_size_override("font_size", 13)
-	cfg_vbox.add_child(cfg_title)
+	var left_col: VBoxContainer = VBoxContainer.new()
+	left_col.add_theme_constant_override("separation", 6)
+	cfg_cols.add_child(left_col)
+
+	var left_title: Label = Label.new()
+	left_title.text = "CORE CONTROLS [Tab to hide]"
+	left_title.add_theme_font_size_override("font_size", 13)
+	left_col.add_child(left_title)
 
 	var speed_widgets: Dictionary = _build_config_slider_row(
-		cfg_vbox,
+		left_col,
 		"Game Speed [-/=]:",
 		GameConfig.MIN_SPEED_LEVEL,
 		GameConfig.MAX_SPEED_LEVEL,
@@ -2002,8 +2315,21 @@ func _build_hud() -> void:
 	_speed_slider = speed_widgets["slider"] as HSlider
 	_speed_value_label = speed_widgets["value_label"] as Label
 
+	var move_widgets: Dictionary = _build_config_slider_row(
+		left_col,
+		"Move Speed:",
+		GameConfig.MIN_MOVE_SPEED_LEVEL,
+		GameConfig.MAX_MOVE_SPEED_LEVEL,
+		_game_config.move_speed_level,
+		func() -> void: _change_move_speed(-1),
+		func() -> void: _change_move_speed(1),
+		_on_move_speed_slider_changed
+	)
+	_move_speed_slider = move_widgets["slider"] as HSlider
+	_move_speed_value_label = move_widgets["value_label"] as Label
+
 	var sens_widgets: Dictionary = _build_config_slider_row(
-		cfg_vbox,
+		left_col,
 		"Swipe Sensitivity:",
 		GameConfig.MIN_SWIPE_SENSITIVITY_LEVEL,
 		GameConfig.MAX_SWIPE_SENSITIVITY_LEVEL,
@@ -2016,7 +2342,7 @@ func _build_hud() -> void:
 	_sens_value_label = sens_widgets["value_label"] as Label
 
 	var strict_widgets: Dictionary = _build_config_slider_row(
-		cfg_vbox,
+		left_col,
 		"Timing Strictness:",
 		GameConfig.MIN_TIMING_STRICTNESS_LEVEL,
 		GameConfig.MAX_TIMING_STRICTNESS_LEVEL,
@@ -2029,11 +2355,11 @@ func _build_hud() -> void:
 	_strict_value_label = strict_widgets["value_label"] as Label
 
 	var sep: HSeparator = HSeparator.new()
-	cfg_vbox.add_child(sep)
+	left_col.add_child(sep)
 
 	var btn_row: HBoxContainer = HBoxContainer.new()
 	btn_row.add_theme_constant_override("separation", 6)
-	cfg_vbox.add_child(btn_row)
+	left_col.add_child(btn_row)
 
 	var btn_row_lbl: Label = Label.new()
 	btn_row_lbl.text = "Mouse Buttons:"
@@ -2069,13 +2395,61 @@ func _build_hud() -> void:
 
 	_last_swipe_label = Label.new()
 	_last_swipe_label.add_theme_font_size_override("font_size", 12)
-	cfg_vbox.add_child(_last_swipe_label)
+	left_col.add_child(_last_swipe_label)
+
+	var vsep: VSeparator = VSeparator.new()
+	cfg_cols.add_child(vsep)
+
+	var right_col: VBoxContainer = VBoxContainer.new()
+	right_col.add_theme_constant_override("separation", 6)
+	cfg_cols.add_child(right_col)
+
+	var right_title: Label = Label.new()
+	right_title.text = "BALL SPEEDS BY SHOT TYPE"
+	right_title.add_theme_font_size_override("font_size", 13)
+	right_col.add_child(right_title)
+
+	_shot_speed_sliders.clear()
+	_shot_speed_value_labels.clear()
+	var shot_specs: Array[Dictionary] = [
+		{"cat": GameConfig.ShotSpeedCategory.TOPSPIN, "label": "Topspin Drive:"},
+		{"cat": GameConfig.ShotSpeedCategory.SIDESPIN, "label": "Sidespin Drive:"},
+		{"cat": GameConfig.ShotSpeedCategory.CHOP, "label": "Chop (Backspin):"},
+		{"cat": GameConfig.ShotSpeedCategory.PUSH, "label": "Push:"},
+		{"cat": GameConfig.ShotSpeedCategory.FLAT_SMASH, "label": "Flat / Smash:"},
+		{"cat": GameConfig.ShotSpeedCategory.SERVE, "label": "Serve:"},
+	]
+	for s_spec: Dictionary in shot_specs:
+		var cat: GameConfig.ShotSpeedCategory = int(s_spec["cat"]) as GameConfig.ShotSpeedCategory
+		var widgets: Dictionary = _build_config_slider_row(
+			right_col,
+			String(s_spec["label"]),
+			GameConfig.MIN_SHOT_BALL_SPEED_LEVEL,
+			GameConfig.MAX_SHOT_BALL_SPEED_LEVEL,
+			_game_config.get_shot_speed_level(cat),
+			func() -> void: _change_shot_speed(cat, -1),
+			func() -> void: _change_shot_speed(cat, 1),
+			func(val: float) -> void: _on_shot_speed_slider_changed(val, cat)
+		)
+		_shot_speed_sliders[cat as int] = widgets["slider"] as HSlider
+		_shot_speed_value_labels[cat as int] = widgets["value_label"] as Label
+
+	var reset_row: HBoxContainer = HBoxContainer.new()
+	reset_row.alignment = BoxContainer.ALIGNMENT_END
+	right_col.add_child(reset_row)
+
+	var reset_btn: Button = Button.new()
+	reset_btn.text = "Reset Defaults"
+	reset_btn.focus_mode = Control.FOCUS_NONE
+	reset_btn.add_theme_font_size_override("font_size", 12)
+	reset_btn.pressed.connect(_reset_config_defaults)
+	reset_row.add_child(reset_btn)
 
 	_sync_config_controls_ui()
 	_sync_input_assessment_ui()
 
 	_help_panel = PanelContainer.new()
-	_help_panel.position = Vector2(12.0, 152.0)
+	_help_panel.position = Vector2(12.0, 186.0)
 	_help_panel.add_theme_stylebox_override("panel", style)
 	_help_panel.visible = false
 	layer.add_child(_help_panel)
@@ -2089,16 +2463,16 @@ func _build_hud() -> void:
 	help_lbl.add_theme_font_size_override("font_size", 13)
 	help_lbl.text = "\n".join([
 		"QUICK CONTROLS [F1 to hide]",
-		"[M] Mode (Showcase / Ball Machine / 1v1 AI)   [C] Camera   [U] Mute   [Tab] Config",
+		"[M] Mode (Showcase / Practice / Human vs AI / AI vs AI)   [C] Camera   [U] Mute   [Tab] Config",
 		"[Q] Backhand Stance   [E] Forehand Stance   [R] Wide Dual-Side Push Stance",
-		"[- / =] Game Speed 1-10   [Space] Focus Slow-Mo   [Backspace] Reset / Feed / Replay Shot",
-		"[WASD] Step   [Double-Tap] Sidestep   [Shift] Dive   [Alt] Split-Step",
+		"[- / =] Game Speed 1-10   [Tab] Move Speed & Shot Ball Speeds   [Space] Focus Slow-Mo",
+		"[WASD] Fast Footwork (also free during Serve!)   [WASD + Shift] Dive   [Alt] Split-Step",
 		"Mouse Spin Chords (Hold=Aim Lock, Active Swipe or Release=Hit; No Auto-Hit!):",
 		"  [MB5] Topspin   [MB4] Backspin   [LMB] Left Side   [RMB] Right Side   [MMB] Flat",
 		"  Swipe Up=Attack   Swipe Down=Chop (strips Topspin)   Swipe Speed=Slow/Med/Fast",
-		"[P] Player Rubber   [Y] AI Style   [T] AI Difficulty   [V] Serve Style",
-		"[X] Pro Drills   [O] Best-of-5 / 1-Game   [N] AIvAI Demo   [K] Instant Replay",
-		"[H] Hardcore (hides zones/aura)   [L] Zero-Spin Arc   [G] Ghost Trail",
+		"[P] Player Rubber   [Y] AI Style   [T] AI Difficulty   [V] Serve Style   [Backspace] Reset/Feed",
+		"[X / 1-9] Practice Single Shots & Combos   [O] Best-of-5 / 1-Game   [N] Human/AI vs AI   [K] Replay",
+		"[H] Hardcore (hides zones/aura/pop-ups)   [L] Zero-Spin Arc   [G] Ghost Trail",
 	])
 	help_margin.add_child(help_lbl)
 
@@ -2114,12 +2488,12 @@ func _build_config_slider_row(
 	on_changed: Callable
 ) -> Dictionary:
 	var row: HBoxContainer = HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
+	row.add_theme_constant_override("separation", 6)
 	parent.add_child(row)
 
 	var title: Label = Label.new()
 	title.text = title_text
-	title.custom_minimum_size = Vector2(140.0, 0.0)
+	title.custom_minimum_size = Vector2(126.0, 0.0)
 	title.add_theme_font_size_override("font_size", 12)
 	row.add_child(title)
 
@@ -2135,7 +2509,7 @@ func _build_config_slider_row(
 	slider.max_value = float(max_lvl)
 	slider.step = 1.0
 	slider.value = float(initial_lvl)
-	slider.custom_minimum_size = Vector2(160.0, 18.0)
+	slider.custom_minimum_size = Vector2(124.0, 18.0)
 	slider.focus_mode = Control.FOCUS_NONE
 	slider.value_changed.connect(on_changed)
 	row.add_child(slider)
@@ -2148,7 +2522,7 @@ func _build_config_slider_row(
 	row.add_child(plus_btn)
 
 	var val_lbl: Label = Label.new()
-	val_lbl.custom_minimum_size = Vector2(132.0, 0.0)
+	val_lbl.custom_minimum_size = Vector2(114.0, 0.0)
 	val_lbl.add_theme_font_size_override("font_size", 12)
 	row.add_child(val_lbl)
 
@@ -2170,20 +2544,54 @@ func _update_hud() -> void:
 	]
 	var mode_names: Array[String] = [
 		"Spin & Rig Showcase",
-		"Ball Machine Practice",
-		"1v1 AI Rally Match",
+		"Practice Mode",
+		"Human vs AI Match",
+		"AI vs AI Match",
 	]
 	if _scoreboard != null:
-		_scoreboard.sync_match(_rally_state, _active_ai_rubber().display_name, mode_names[_court_mode], _court_mode == CourtMode.AI_MATCH)
+		_scoreboard.sync_match(_rally_state, _active_ai_rubber().display_name, mode_names[_court_mode], _is_match_mode())
 	if _zero_spin_node != null:
 		_zero_spin_node.visible = _show_zero_spin_ref and _court_mode == CourtMode.SHOWCASE
+
+	if _court_mode == CourtMode.PRACTICE:
+		var p_tier: String = PlayerFootworkState.Tier.keys()[_player_fw.tier]
+		var audio_p: String = "MUTE" if (_sfx != null and _sfx.is_muted()) else "ON"
+		var spin_p: String = ""
+		if not _hardcore_enabled and _ball_state.is_live:
+			var tp: float = TableSpec.topspin_along_travel(_ball_state.spin, _active_shot_dir_z)
+			var sp: float = TableSpec.sidespin_right_rate(_ball_state.spin)
+			spin_p = " | Spin %s %+.0f / Side %+.0f" % ["TOP" if tp >= 0.0 else "BACK", tp, sp]
+		_hud_label.text = "\n".join([
+			"Cam [C]: %s | Sfx [U]: %s | Help [F1]%s" % [cam_names[_camera_index], audio_p, spin_p],
+			"Peak %.0f km/h / %.0f rps | Sweet %.0f%% | %s" % [
+				_rally_stats.max_speed_kmh(),
+				_rally_stats.max_spin_rps(),
+				_rally_stats.sweet_spot_percent(),
+				_drill_manager.last_cue,
+			],
+			"Player: %s | Bal %.0f%% | Stam %.0f%% | Rubber [P]: %s | Focus [Space]: %.0f%%" % [
+				p_tier,
+				_player_fw.balance * 100.0,
+				_player_fw.stamina * 100.0,
+				_active_rubber().display_name,
+				_rally_state.focus_meter * 100.0,
+			],
+			"Replay [K] | Backspace: Next Feed | %s" % [_last_player_shot_label],
+		])
+		_sync_practice_panel_ui()
+		return
 
 	if _court_mode != CourtMode.SHOWCASE:
 		var tier_name: String = PlayerFootworkState.Tier.keys()[_player_fw.tier]
 		var ai_tier: String = PlayerFootworkState.Tier.keys()[_opp_fw.tier]
 		var set_tag: String = "Sets %d-%d [Bo5-O] | " % [_rally_state.player_games, _rally_state.opponent_games] if _rally_state.games_to_win > 1 else "[1G-O] | "
+		var next_pt_tag: String = (
+			" | Next point in %.1fs" % maxf(0.0, _POINT_RESET_DELAY - _point_reset_timer)
+			if _is_match_mode() and _point_reset_timer >= 0.0
+			else ""
+		)
 		var score_line: String = (
-			"%sScore %d-%d | Rally %d (Max %d) | Peak %.0f km/h / %.0f rps | Sweet %.0f%% | %s" % [
+			"%sScore %d-%d | Rally %d (Max %d) | Peak %.0f km/h / %.0f rps | Sweet %.0f%% | %s%s" % [
 				set_tag,
 				_rally_state.player_score,
 				_rally_state.opponent_score,
@@ -2193,9 +2601,10 @@ func _update_hud() -> void:
 				_rally_stats.max_spin_rps(),
 				_rally_stats.sweet_spot_percent(),
 				_rally_state.last_point_reason if not _rally_state.last_point_reason.is_empty() else RallyState.Phase.keys()[_rally_state.phase],
+				next_pt_tag,
 			]
-			if _court_mode == CourtMode.AI_MATCH
-			else "Drill [X]: %s | Streak %d (Best %d, %s) | Peak %.0f km/h / %.0f rps | Sweet %.0f%%" % [
+			if _is_match_mode()
+			else "Practice [X]: %s | Streak %d (Best %d, %s) | Peak %.0f km/h / %.0f rps | Sweet %.0f%%" % [
 				_last_preset_name,
 				_drill_manager.streak,
 				_drill_manager.best_streak,
@@ -2224,15 +2633,17 @@ func _update_hud() -> void:
 				_active_rubber().display_name,
 				_rally_state.focus_meter * 100.0,
 			],
-			"AI [%s-T | %s-Y]: %s | Serve [V]: %s | Demo [N]: %s | Replay [K] | %s" % [
+			"AI [%s-T | %s-Y]: %s | Serve [V]: %s | [N] %s | Replay [K] | %s" % [
 				diff_names[_ai_difficulty_index],
 				_active_ai_rubber().display_name.split(" ")[0],
 				ai_tier,
 				serve_names[_serve_style_index],
-				"ON" if _ai_demo_mode else "off",
+				"AI vs AI" if _court_mode == CourtMode.AI_VS_AI else "Human vs AI",
 				_last_player_shot_label,
 			],
 		])
+		if _court_mode == CourtMode.PRACTICE:
+			_sync_practice_panel_ui()
 		return
 
 	if _last_result == null:

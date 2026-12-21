@@ -7,6 +7,7 @@ const FOCUS_DRAIN_PER_SEC: float = 0.28
 const FOCUS_GAIN_SWEET: float = 0.22
 const FOCUS_GAIN_CLEAN: float = 0.11
 const FOCUS_GAIN_OTHER: float = 0.04
+const OUT_OF_PLAY_DROP_Y: float = TableSpec.TABLE_HEIGHT - 0.18
 
 
 static func begin_rally(state: RallyState) -> RallyState:
@@ -77,26 +78,48 @@ static func evaluate_ball_events(state: RallyState, ball: BallState, events: Arr
 					return _award_point(state, striker, "Double bounce winner")
 
 		elif ev.contact_type == TableSpec.ContactType.FLOOR:
-			if ball.is_serve and state.rally_hits == 1:
-				if striker_bounces == 1 and receiver_bounces >= 1:
-					if ball.touched_net:
-						return _call_let_serve(state)
-					return _award_point(state, striker, "Ace serve past receiver")
-				return _award_point(state, receiver, "Serve fault: missed table")
-			if receiver_bounces >= 1:
-				return _award_point(state, striker, "Clean winner past receiver")
-			return _award_point(state, receiver, "Shot missed table")
+			return _resolve_out_of_play(
+				state,
+				ball,
+				striker,
+				receiver,
+				striker_bounces,
+				receiver_bounces,
+				"Serve fault: missed table",
+				"Clean winner past receiver",
+				"Shot missed table"
+			)
+
+	var dropped_below_table_outside: bool = (
+		ball.position.y < OUT_OF_PLAY_DROP_Y
+		and ball.velocity.y <= 0.0
+		and not TableSpec.is_within_table_xz(ball.position.x, ball.position.z)
+	)
+	if dropped_below_table_outside:
+		return _resolve_out_of_play(
+			state,
+			ball,
+			striker,
+			receiver,
+			striker_bounces,
+			receiver_bounces,
+			"Serve fault: missed table",
+			"Clean winner past receiver",
+			"Shot missed table"
+		)
 
 	if ball.position.length() > 5.2:
-		if ball.is_serve and state.rally_hits == 1:
-			if striker_bounces == 1 and receiver_bounces >= 1:
-				if ball.touched_net:
-					return _call_let_serve(state)
-				return _award_point(state, striker, "Ace serve past receiver")
-			return _award_point(state, receiver, "Serve fault: out long")
-		if receiver_bounces >= 1:
-			return _award_point(state, striker, "Ball flew past receiver")
-		return _award_point(state, receiver, "Shot out long")
+		return _resolve_out_of_play(
+			state,
+			ball,
+			striker,
+			receiver,
+			striker_bounces,
+			receiver_bounces,
+			"Serve fault: out long",
+			"Ball flew past receiver",
+			"Shot out long"
+		)
 
 	return state.duplicate_state()
 
@@ -113,6 +136,28 @@ static func prepare_next_point(state: RallyState) -> RallyState:
 	next.phase = RallyState.Phase.WAITING_SERVE
 	next.rally_hits = 0
 	return next
+
+
+static func _resolve_out_of_play(
+	state: RallyState,
+	ball: BallState,
+	striker: TableSpec.CourtSide,
+	receiver: TableSpec.CourtSide,
+	striker_bounces: int,
+	receiver_bounces: int,
+	serve_fault_reason: String,
+	winner_reason: String,
+	miss_reason: String
+) -> RallyState:
+	if ball.is_serve and state.rally_hits == 1:
+		if striker_bounces == 1 and receiver_bounces >= 1:
+			if ball.touched_net:
+				return _call_let_serve(state)
+			return _award_point(state, striker, "Ace serve past receiver")
+		return _award_point(state, receiver, serve_fault_reason)
+	if receiver_bounces >= 1:
+		return _award_point(state, striker, winner_reason)
+	return _award_point(state, receiver, miss_reason)
 
 
 static func _call_let_serve(state: RallyState) -> RallyState:

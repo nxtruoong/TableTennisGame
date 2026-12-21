@@ -2,22 +2,62 @@ class_name DrillManager
 extends RefCounted
 
 enum DrillType {
-	FREE_FEED,
-	FALKENBERG,
-	SHORT_LONG_LOOP,
-	SIDESPIN_HOOK_KICK,
-	LOB_KILL_SMASH,
-	CHAOS_SURVIVAL,
+	SINGLE_TOPSPIN,
+	SINGLE_BACKSPIN_CHOP,
+	SINGLE_LEFT_SIDESPIN,
+	SINGLE_RIGHT_SIDESPIN,
+	SINGLE_TOP_RIGHT_SIDE,
+	SINGLE_TOP_LEFT_SIDE,
+	SINGLE_CHOP_SIDESPIN,
+	SINGLE_SHORT_PUSH,
+	SINGLE_LONG_PUSH,
+	SINGLE_FLAT_COUNTER,
+	SINGLE_HIGH_SMASH_LOB,
+	COMBO_FALKENBERG,
+	COMBO_SHORT_LONG_LOOP,
+	COMBO_SIDESPIN_MIX,
+	COMBO_ATTACK_DEFEND,
+	COMBO_ALL_SHOTS_MIX,
 }
 
-var active_drill: DrillType = DrillType.FREE_FEED
+var active_drill: DrillType = DrillType.SINGLE_TOPSPIN
 var step_index: int = 0
 var attempts: int = 0
 var clean_returns: int = 0
 var sweet_returns: int = 0
 var streak: int = 0
 var best_streak: int = 0
-var last_cue: String = "Free feed mode"
+var last_cue: String = "1-Shot: Topspin Loop"
+
+
+static func all_single_drills() -> Array[DrillType]:
+	return [
+		DrillType.SINGLE_TOPSPIN,
+		DrillType.SINGLE_BACKSPIN_CHOP,
+		DrillType.SINGLE_LEFT_SIDESPIN,
+		DrillType.SINGLE_RIGHT_SIDESPIN,
+		DrillType.SINGLE_TOP_RIGHT_SIDE,
+		DrillType.SINGLE_TOP_LEFT_SIDE,
+		DrillType.SINGLE_CHOP_SIDESPIN,
+		DrillType.SINGLE_SHORT_PUSH,
+		DrillType.SINGLE_LONG_PUSH,
+		DrillType.SINGLE_FLAT_COUNTER,
+		DrillType.SINGLE_HIGH_SMASH_LOB,
+	]
+
+
+static func all_combo_drills() -> Array[DrillType]:
+	return [
+		DrillType.COMBO_FALKENBERG,
+		DrillType.COMBO_SHORT_LONG_LOOP,
+		DrillType.COMBO_SIDESPIN_MIX,
+		DrillType.COMBO_ATTACK_DEFEND,
+		DrillType.COMBO_ALL_SHOTS_MIX,
+	]
+
+
+static func is_combination(drill: DrillType) -> bool:
+	return (drill as int) >= (DrillType.COMBO_FALKENBERG as int)
 
 
 func set_drill(drill: DrillType) -> void:
@@ -48,113 +88,166 @@ func next_feed_request() -> Dictionary:
 	step_index += 1
 	attempts += 1
 
-	match active_drill:
-		DrillType.FALKENBERG:
-			var phase: int = idx % 3
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.78
-			req.stroke_speed = 0.68
-			if phase == 0:
-				req.target_xz = Vector2(-0.54, 1.02)
-				cue = "Falkenberg 1/3: Backhand Corner"
-			elif phase == 1:
-				req.target_xz = Vector2(-0.46, 0.96)
-				cue = "Falkenberg 2/3: Step-Around FH from BH!"
-			else:
-				req.target_xz = Vector2(0.60, 0.92)
-				req.sidespin_input = 0.45
-				cue = "Falkenberg 3/3: Explosive Sidestep Wide FH!"
-
-		DrillType.SHORT_LONG_LOOP:
-			if idx % 2 == 0:
-				req.mode = TableSpec.ShotMode.PUSH
-				req.topspin_input = -0.92
-				req.stroke_distance = 0.16
-				req.stroke_speed = 0.78
-				req.target_xz = Vector2(0.14, 0.44)
-				cue = "Short-Long 1/2: Step In & Push Short Backspin!"
-			else:
+	if not is_combination(active_drill):
+		cue = _populate_single_shot(active_drill, idx, req)
+	else:
+		match active_drill:
+			DrillType.COMBO_FALKENBERG:
+				var phase: int = idx % 3
 				req.mode = TableSpec.ShotMode.DRIVE
-				req.topspin_input = 0.92
-				req.stroke_speed = 0.74
-				req.target_xz = Vector2(-0.44, 1.12)
-				cue = "Short-Long 2/2: Recover Deep & Counter-Loop!"
+				req.topspin_input = 0.78
+				req.stroke_speed = 0.68
+				if phase == 0:
+					req.target_xz = Vector2(-0.54, 1.02)
+					cue = "Falkenberg 1/3: Backhand Corner"
+				elif phase == 1:
+					req.target_xz = Vector2(-0.46, 0.96)
+					cue = "Falkenberg 2/3: Step-Around FH from BH!"
+				else:
+					req.target_xz = Vector2(0.60, 0.92)
+					req.sidespin_input = 0.45
+					cue = "Falkenberg 3/3: Explode Wide FH!"
 
-		DrillType.SIDESPIN_HOOK_KICK:
-			var right_side: bool = (idx % 2 == 0)
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.25
-			req.sidespin_input = 1.0 if right_side else -1.0
-			req.stroke_speed = 0.72
-			req.sidestep_tilted = true
-			req.target_xz = Vector2(0.56 if right_side else -0.56, 0.90)
-			cue = "Sidespin Kick: Counter Right Hook!" if right_side else "Sidespin Kick: Counter Left Fade!"
-
-		DrillType.LOB_KILL_SMASH:
-			if idx % 2 == 0:
-				req.mode = TableSpec.ShotMode.CHOP
-				req.topspin_input = -0.88
-				req.stroke_speed = 0.66
-				req.target_xz = Vector2(-0.28, 1.04)
-				cue = "Lob-Smash 1/2: Loop Heavy Chop!"
-			else:
-				req.contact_position = Vector3(0.0, 1.24, -1.55)
-				req.mode = TableSpec.ShotMode.CHOP
-				req.topspin_input = -0.15
-				req.stroke_speed = 0.32
-				req.target_xz = Vector2(0.18, 0.70)
-				cue = "Lob-Smash 2/2: HIGH LOB - KILL SMASH [E]!"
-
-		DrillType.CHAOS_SURVIVAL:
-			var pattern: int = (idx * 7 + 3) % 5
-			match pattern:
-				0:
-					req.mode = TableSpec.ShotMode.DRIVE
-					req.topspin_input = 0.85
-					req.sidespin_input = 0.90
-					req.stroke_speed = 0.78
-					req.target_xz = Vector2(0.64, 0.88)
-					cue = "Chaos: Wide FH Hook (Sidestep/Dive!)"
-				1:
-					req.mode = TableSpec.ShotMode.DRIVE
-					req.topspin_input = 0.85
-					req.sidespin_input = -0.90
-					req.stroke_speed = 0.78
-					req.target_xz = Vector2(-0.64, 0.88)
-					cue = "Chaos: Wide BH Fade (Sidestep/Dive!)"
-				2:
+			DrillType.COMBO_SHORT_LONG_LOOP:
+				if idx % 2 == 0:
 					req.mode = TableSpec.ShotMode.PUSH
-					req.topspin_input = -0.95
-					req.stroke_distance = 0.14
-					req.stroke_speed = 0.82
-					req.target_xz = Vector2(-0.12, 0.42)
-					cue = "Chaos: Dead Short Drop!"
-				3:
+					req.topspin_input = -0.92
+					req.stroke_distance = 0.16
+					req.stroke_speed = 0.78
+					req.target_xz = Vector2(0.14, 0.44)
+					cue = "Short-Long 1/2: Step In & Push Short Backspin!"
+				else:
 					req.mode = TableSpec.ShotMode.DRIVE
-					req.topspin_input = 0.75
-					req.stroke_speed = 0.82
-					req.target_xz = Vector2(0.08, 1.14)
-					cue = "Chaos: Fast Elbow Crossover!"
-				_:
-					req.mode = TableSpec.ShotMode.CHOP
-					req.topspin_input = -0.95
-					req.sidespin_input = 0.65
+					req.topspin_input = 0.92
 					req.stroke_speed = 0.74
-					req.target_xz = Vector2(0.42, 1.06)
-					cue = "Chaos: Heavy Corkscrew Chop!"
+					req.target_xz = Vector2(-0.44, 1.12)
+					cue = "Short-Long 2/2: Recover Deep & Counter-Loop!"
 
-		_:
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.85
-			req.stroke_speed = 0.68
-			req.target_xz = Vector2(0.42 if (idx % 2 == 0) else -0.42, 0.96)
-			cue = "Free Feed"
+			DrillType.COMBO_SIDESPIN_MIX:
+				var side_phase: int = idx % 4
+				match side_phase:
+					0:
+						cue = "Sidespin Mix 1/4: " + _populate_single_shot(DrillType.SINGLE_RIGHT_SIDESPIN, idx, req)
+					1:
+						cue = "Sidespin Mix 2/4: " + _populate_single_shot(DrillType.SINGLE_LEFT_SIDESPIN, idx, req)
+					2:
+						cue = "Sidespin Mix 3/4: " + _populate_single_shot(DrillType.SINGLE_TOP_RIGHT_SIDE, idx, req)
+					_:
+						cue = "Sidespin Mix 4/4: " + _populate_single_shot(DrillType.SINGLE_TOP_LEFT_SIDE, idx, req)
+
+			DrillType.COMBO_ATTACK_DEFEND:
+				var ad_phase: int = idx % 3
+				if ad_phase == 0:
+					cue = "Attack-Defend 1/3: " + _populate_single_shot(DrillType.SINGLE_TOPSPIN, idx, req)
+				elif ad_phase == 1:
+					cue = "Attack-Defend 2/3: " + _populate_single_shot(DrillType.SINGLE_BACKSPIN_CHOP, idx, req)
+				else:
+					cue = "Attack-Defend 3/3: " + _populate_single_shot(DrillType.SINGLE_HIGH_SMASH_LOB, idx, req)
+
+			_:
+				var singles: Array[DrillType] = all_single_drills()
+				var pick: DrillType = singles[idx % singles.size()]
+				cue = "All-Shots %d/%d: %s" % [(idx % singles.size()) + 1, singles.size(), _populate_single_shot(pick, idx, req)]
 
 	last_cue = cue
 	return {
 		"request": req,
 		"cue": cue,
 	}
+
+
+func _populate_single_shot(shot_type: DrillType, idx: int, req: ShotRequest) -> String:
+	var alt_sign: float = 1.0 if (idx % 2 == 0) else -1.0
+	match shot_type:
+		DrillType.SINGLE_TOPSPIN:
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.92
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.68
+			req.stroke_distance = 0.72
+			req.target_xz = Vector2(0.38 * alt_sign, 0.98)
+			return "Topspin Loop"
+		DrillType.SINGLE_BACKSPIN_CHOP:
+			req.mode = TableSpec.ShotMode.CHOP
+			req.topspin_input = -0.95
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.72
+			req.stroke_distance = 0.76
+			req.target_xz = Vector2(0.34 * alt_sign, 1.02)
+			return "Heavy Backspin Chop"
+		DrillType.SINGLE_LEFT_SIDESPIN:
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = -0.22
+			req.sidespin_input = -1.0
+			req.stroke_speed = 0.68
+			req.stroke_distance = 0.68
+			req.target_xz = Vector2(-0.34 if idx % 2 == 0 else 0.16, 0.94)
+			return "Left Sidespin Curve"
+		DrillType.SINGLE_RIGHT_SIDESPIN:
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = -0.22
+			req.sidespin_input = 1.0
+			req.stroke_speed = 0.68
+			req.stroke_distance = 0.68
+			req.target_xz = Vector2(0.34 if idx % 2 == 0 else -0.16, 0.94)
+			return "Right Sidespin Curve"
+		DrillType.SINGLE_TOP_RIGHT_SIDE:
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.85
+			req.sidespin_input = 0.95
+			req.stroke_speed = 0.72
+			req.stroke_distance = 0.74
+			req.target_xz = Vector2(0.42 if idx % 2 == 0 else -0.12, 0.96)
+			return "Topspin + Right Sidespin"
+		DrillType.SINGLE_TOP_LEFT_SIDE:
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.85
+			req.sidespin_input = -0.95
+			req.stroke_speed = 0.72
+			req.stroke_distance = 0.74
+			req.target_xz = Vector2(-0.42 if idx % 2 == 0 else 0.12, 0.96)
+			return "Topspin + Left Sidespin"
+		DrillType.SINGLE_CHOP_SIDESPIN:
+			req.mode = TableSpec.ShotMode.CHOP
+			req.topspin_input = -0.92
+			req.sidespin_input = 0.85 * alt_sign
+			req.stroke_speed = 0.72
+			req.stroke_distance = 0.76
+			req.target_xz = Vector2(0.32 * alt_sign, 1.02)
+			return "Backspin + Sidespin Chop"
+		DrillType.SINGLE_SHORT_PUSH:
+			req.mode = TableSpec.ShotMode.PUSH
+			req.topspin_input = -0.92
+			req.sidespin_input = 0.0
+			req.stroke_distance = 0.16
+			req.stroke_speed = 0.78
+			req.target_xz = Vector2(0.16 * alt_sign, 0.44)
+			return "Short Ghost Push"
+		DrillType.SINGLE_LONG_PUSH:
+			req.mode = TableSpec.ShotMode.PUSH
+			req.topspin_input = -0.88
+			req.sidespin_input = 0.0
+			req.stroke_distance = 0.88
+			req.stroke_speed = 0.76
+			req.target_xz = Vector2(0.34 * alt_sign, 1.12)
+			return "Deep Long Push"
+		DrillType.SINGLE_FLAT_COUNTER:
+			req.mode = TableSpec.ShotMode.FLAT_HIT
+			req.topspin_input = 0.0
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.72
+			req.stroke_distance = 0.70
+			req.target_xz = Vector2(0.36 * alt_sign, 0.98)
+			return "Fast Flat Counter"
+		_:
+			req.contact_position = Vector3(0.0, 1.26, -1.52)
+			req.mode = TableSpec.ShotMode.CHOP
+			req.topspin_input = -0.10
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.30
+			req.stroke_distance = 0.55
+			req.target_xz = Vector2(0.18 * alt_sign, 0.68)
+			return "High Lob - Kill Smash!"
 
 
 func record_return(quality: TableSpec.ShotQuality) -> void:
@@ -188,15 +281,36 @@ func rating_label() -> String:
 
 static func drill_name(drill: DrillType) -> String:
 	match drill:
-		DrillType.FALKENBERG:
-			return "Falkenberg Footwork"
-		DrillType.SHORT_LONG_LOOP:
-			return "Short-Long Push-Loop"
-		DrillType.SIDESPIN_HOOK_KICK:
-			return "Sidespin Hook & Kick"
-		DrillType.LOB_KILL_SMASH:
-			return "Lob & Kill Smash"
-		DrillType.CHAOS_SURVIVAL:
-			return "Chaos Off-Balance Survival"
-		_:
-			return "Free Feed"
+		DrillType.SINGLE_TOPSPIN:
+			return "1-Shot: Topspin Loop"
+		DrillType.SINGLE_BACKSPIN_CHOP:
+			return "1-Shot: Heavy Backspin Chop"
+		DrillType.SINGLE_LEFT_SIDESPIN:
+			return "1-Shot: Left Sidespin Curve"
+		DrillType.SINGLE_RIGHT_SIDESPIN:
+			return "1-Shot: Right Sidespin Curve"
+		DrillType.SINGLE_TOP_RIGHT_SIDE:
+			return "1-Shot: Topspin + Right Sidespin"
+		DrillType.SINGLE_TOP_LEFT_SIDE:
+			return "1-Shot: Topspin + Left Sidespin"
+		DrillType.SINGLE_CHOP_SIDESPIN:
+			return "1-Shot: Backspin + Sidespin Chop"
+		DrillType.SINGLE_SHORT_PUSH:
+			return "1-Shot: Short Ghost Push"
+		DrillType.SINGLE_LONG_PUSH:
+			return "1-Shot: Deep Long Push"
+		DrillType.SINGLE_FLAT_COUNTER:
+			return "1-Shot: Fast Flat Counter"
+		DrillType.SINGLE_HIGH_SMASH_LOB:
+			return "1-Shot: High Lob (Smash)"
+		DrillType.COMBO_FALKENBERG:
+			return "Combo: Falkenberg Footwork"
+		DrillType.COMBO_SHORT_LONG_LOOP:
+			return "Combo: Short Push -> Deep Loop"
+		DrillType.COMBO_SIDESPIN_MIX:
+			return "Combo: Left & Right Sidespin Mix"
+		DrillType.COMBO_ATTACK_DEFEND:
+			return "Combo: Loop -> Chop -> High Smash"
+		DrillType.COMBO_ALL_SHOTS_MIX:
+			return "Combo: All Shot Types Mix"
+	return "1-Shot: Topspin Loop"

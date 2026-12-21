@@ -3,7 +3,6 @@ extends RefCounted
 
 const HOME_DEPTH_Z: float = 1.76
 const INTERCEPT_DEPTH_Z: float = 1.52
-const SIDESTEP_TRIGGER_DIST: float = 0.62
 const DIVE_TRIGGER_DIST: float = 1.18
 
 
@@ -63,8 +62,6 @@ static func decide(
 		cmd.move_dir_xz = to_target.normalized()
 		if ball_heading_to_me and dist >= DIVE_TRIGGER_DIST and ball.position.z * side_sign > 0.55 and ai_state.dive_cooldown <= 0.0:
 			cmd.trigger_dive = true
-		elif ball_heading_to_me and dist >= SIDESTEP_TRIGGER_DIST and ball.position.z * side_sign > -0.25 and ai_state.sidestep_cooldown <= 0.0:
-			cmd.trigger_sidestep = true
 
 	var desired_stance: TableSpec.Stance = TableSpec.Stance.FOREHAND
 	var right_x: float = 1.0 if my_side == TableSpec.CourtSide.PLAYER else -1.0
@@ -196,7 +193,6 @@ static func _build_return_request(
 	req.incoming_spin = ball.spin
 	req.balance = reach.effective_balance
 	req.in_sweet_spot = reach.in_sweet_spot
-	req.sidestep_tilted = reach.sidestep_tilted
 	req.rubber = ai_rubber
 
 	var aim_x: float = 0.44 if (rally_hits % 2 == 0) else -0.44

@@ -44,12 +44,8 @@ _Avoid_: Power shot, slap, smash-only
 A player's physical stability; losing Balance delays directional reversal and degrades Stroke control, increasing error and pop-up risk.
 _Avoid_: Stamina, poise, footing
 
-**Sidestep**:
-A quick directional footwork burst (including lateral pivots) with a slight Balance cost; lateral Sidesteps tilt the Strike Zone to align the ball with the Sweet Spot for bonus timing, speed, or spin.
-_Avoid_: Dash, sprint, dodge
-
 **Dive**:
-An extreme last-resort lunge to reach a ball beyond normal Sidestep range, severely depleting Balance and risking a weak pop-up return.
+An extreme last-resort lunge to reach a ball beyond normal footwork range, severely depleting Balance and risking a weak pop-up return.
 _Avoid_: Lunging save, desperate hit
 
 ### Tactical Systems

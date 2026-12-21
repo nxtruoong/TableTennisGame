@@ -9,7 +9,7 @@ var _case_assertions: int = 0
 
 func run_all() -> void:
 	_run_case("footwork_normal_step_and_table_exclusion", _test_normal_step_and_table_exclusion)
-	_run_case("footwork_sidestep_tilts_strike_zone_sweet_spot", _test_sidestep_tilts_strike_zone_sweet_spot)
+	_run_case("footwork_faster_normal_movement_and_move_speed_scale", _test_faster_normal_movement_and_move_speed_scale)
 	_run_case("footwork_dive_extends_reach_with_balance_and_recovery_lag", _test_dive_extends_reach_with_balance_and_recovery_lag)
 	_run_case("footwork_wrong_footing_and_overreach_trigger_off_balance_stumble", _test_wrong_footing_and_overreach_trigger_off_balance_stumble)
 	_run_case("footwork_split_step_burst_and_stamina_fatigue", _test_split_step_and_stamina)
@@ -69,31 +69,31 @@ func _test_normal_step_and_table_exclusion() -> bool:
 	return true
 
 
-func _test_sidestep_tilts_strike_zone_sweet_spot() -> bool:
-	var s: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
-	var ball_wide_right: Vector3 = Vector3(s.position_xz.x + 0.72, 0.94, s.position_xz.y - 0.50)
-	var before_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_wide_right)
+func _test_faster_normal_movement_and_move_speed_scale() -> bool:
+	_assert_true(PlayerFootworkState.Tier.size() == 5 and not PlayerFootworkState.Tier.keys().has("SIDESTEP"),
+		"Footwork tiers must exclude SIDESTEP and keep only 5 tiers, got %s" % str(PlayerFootworkState.Tier.keys()))
+	_assert_true(PlayerFootworkSim.NORMAL_MAX_SPEED >= 3.80,
+		"Base normal footwork speed must be crisp (>= 3.80 m/s), got %.2f" % PlayerFootworkSim.NORMAL_MAX_SPEED)
 
+	var s_slow: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var s_base: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var s_fast: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
 	var inp: FootworkInput = FootworkInput.new()
 	inp.move_dir_xz = Vector2(1.0, 0.0)
-	inp.trigger_sidestep = true
-	s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
 
-	_assert_true(s.tier == PlayerFootworkState.Tier.SIDESTEP, "Double-tap sidestep must enter SIDESTEP tier")
-	_assert_true(s.recommended_action == &"sidestep_right", "Right sidestep must recommend sidestep_right")
-	_assert_true(s.sidestep_tilt_timer > 0.25 and s.sidestep_tilt_dir > 0.0, "Right sidestep must tilt Strike Zone right")
-	_assert_true(s.balance < 1.0 and s.balance >= 0.75, "Single sidestep must cost mild balance without stumbling (bal=%.2f)" % s.balance)
+	var slow_scale: float = GameConfig.move_speed_scale_for_level(1)
+	var fast_scale: float = GameConfig.move_speed_scale_for_level(10)
+	for _i: int in range(18):
+		s_slow = PlayerFootworkSim.step(s_slow, inp, 1.0 / 60.0, slow_scale)
+		s_base = PlayerFootworkSim.step(s_base, inp, 1.0 / 60.0, 1.0)
+		s_fast = PlayerFootworkSim.step(s_fast, inp, 1.0 / 60.0, fast_scale)
 
-	inp.trigger_sidestep = false
-	for _i: int in range(8):
-		s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
-
-	var wide_ball_after: Vector3 = Vector3(s.position_xz.x + 0.52, 0.94, s.position_xz.y - 0.50)
-	var after_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, wide_ball_after)
-	_assert_true(not before_eval.sidestep_tilted and after_eval.sidestep_tilted,
-		"Sidestep must activate sidestep_tilted window for ShotRequest")
-	_assert_true(after_eval.in_sweet_spot,
-		"Tilted sidestep Strike Zone must capture wide-right ball cleanly inside Sweet Spot")
+	_assert_true(s_slow.velocity_xz.length() < s_base.velocity_xz.length() - 0.8,
+		"Move Speed level 1 must be slower than 1.0x base (slow=%.2f, base=%.2f)" % [s_slow.velocity_xz.length(), s_base.velocity_xz.length()])
+	_assert_true(s_fast.velocity_xz.length() > s_base.velocity_xz.length() + 1.0,
+		"Move Speed level 10 must be faster than 1.0x base (fast=%.2f, base=%.2f)" % [s_fast.velocity_xz.length(), s_base.velocity_xz.length()])
+	_assert_true(s_fast.position_xz.x > s_base.position_xz.x and s_base.position_xz.x > s_slow.position_xz.x,
+		"Higher move_speed_scale must cover strictly more lateral distance (slow=%.2f, base=%.2f, fast=%.2f)" % [s_slow.position_xz.x, s_base.position_xz.x, s_fast.position_xz.x])
 	return true
 
 

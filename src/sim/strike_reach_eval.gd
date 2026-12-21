@@ -4,7 +4,6 @@ extends RefCounted
 var stance: TableSpec.Stance = TableSpec.Stance.FOREHAND
 var reachable: bool = false
 var in_sweet_spot: bool = false
-var sidestep_tilted: bool = false
 var is_backhand: bool = false
 var reach_distance: float = 0.0
 var comfort_radius: float = 0.80

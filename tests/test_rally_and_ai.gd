@@ -10,8 +10,9 @@ var _case_assertions: int = 0
 func run_all() -> void:
 	_run_case("rally_rules_11pt_serve_rotation_deuce_and_focus", _test_rally_rules_11pt_serve_rotation_deuce_and_focus)
 	_run_case("ai_opponent_intercepts_and_returns_player_drive", _test_ai_opponent_intercepts_and_returns_player_drive)
-	_run_case("wide_sidespin_shot_forces_ai_sidestep_or_off_balance", _test_wide_sidespin_shot_forces_ai_sidestep_or_off_balance)
+	_run_case("wide_sidespin_shot_forces_ai_dive_or_off_balance", _test_wide_sidespin_shot_forces_ai_dive_or_off_balance)
 	_run_case("rally_rules_legal_serve_fault_and_let_serve_replay", _test_rally_rules_serve_and_let)
+	_run_case("rally_rules_immediate_drop_below_table_outside", _test_rally_rules_immediate_drop_below_table_outside)
 	_run_case("full_ai_vs_ai_multi_point_rally_stress_test", _test_full_ai_vs_ai_stress)
 	_run_case("rally_replay_buffer_records_interpolates_and_caps_ring", _test_rally_replay_buffer)
 	_run_case("ai_archetypes_chopper_smasher_and_open_corner_targeting", _test_ai_archetypes_and_targeting)
@@ -128,7 +129,7 @@ func _test_ai_opponent_intercepts_and_returns_player_drive() -> bool:
 	return true
 
 
-func _test_wide_sidespin_shot_forces_ai_sidestep_or_off_balance() -> bool:
+func _test_wide_sidespin_shot_forces_ai_dive_or_off_balance() -> bool:
 	var ai: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.OPPONENT)
 	ai.position_xz = Vector2(-0.75, -1.78)
 
@@ -141,7 +142,6 @@ func _test_wide_sidespin_shot_forces_ai_sidestep_or_off_balance() -> bool:
 	req.sidespin_input = 1.0
 	req.stroke_speed = 0.85
 	req.in_sweet_spot = true
-	req.sidestep_tilted = true
 	var res: ShotResult = ShotSolver.solve(req)
 
 	var ball: BallState = BallState.new()
@@ -150,22 +150,22 @@ func _test_wide_sidespin_shot_forces_ai_sidestep_or_off_balance() -> bool:
 	ball.spin = res.launch_spin
 	ball.last_hit_by = TableSpec.CourtSide.PLAYER
 
-	var saw_burst_move: bool = false
+	var saw_dive: bool = false
 	var min_ai_balance: float = 1.0
 	var dt: float = 1.0 / 120.0
 	for _step_i: int in range(160):
 		ball = BallPhysics.step(ball, dt).state
 		var dec: Dictionary = AiOpponentSim.decide(ai, ball, 3, 0.80)
 		ai = PlayerFootworkSim.step(ai, dec["footwork_input"], dt)
-		if ai.tier == PlayerFootworkState.Tier.SIDESTEP or ai.tier == PlayerFootworkState.Tier.DIVE:
-			saw_burst_move = true
+		if ai.tier == PlayerFootworkState.Tier.DIVE:
+			saw_dive = true
 		min_ai_balance = minf(min_ai_balance, ai.balance)
 		if dec["should_strike"]:
 			ai = PlayerFootworkSim.apply_contact_result(ai, dec["reach_eval"])
 			min_ai_balance = minf(min_ai_balance, ai.balance)
 			break
 
-	_assert_true(saw_burst_move, "Wide heavy sidespin angle must force AI to trigger SIDESTEP or DIVE")
+	_assert_true(saw_dive, "Wide heavy sidespin angle must force AI to trigger DIVE")
 	_assert_true(min_ai_balance < 0.88, "Forced wide chase must drain AI balance (min_bal=%.2f)" % min_ai_balance)
 	return true
 
@@ -202,6 +202,40 @@ func _test_rally_rules_serve_and_let() -> bool:
 		"Legal serve touching net cord must trigger LET_SERVE replay")
 	_assert_true(let_rs.player_score == 0 and let_rs.opponent_score == 0 and let_rs.server == TableSpec.CourtSide.PLAYER,
 		"LET_SERVE must keep score and server unchanged")
+	return true
+
+
+func _test_rally_rules_immediate_drop_below_table_outside() -> bool:
+	var rs: RallyState = RallyRules.begin_rally(RallyState.new())
+	rs.rally_hits = 2
+	var empty_events: Array[CollisionEvent] = []
+
+	var winner_ball: BallState = BallState.new()
+	winner_ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	winner_ball.bounces_opponent_side = 1
+	winner_ball.position = Vector3(0.15, TableSpec.TABLE_HEIGHT - 0.22, -1.95)
+	winner_ball.velocity = Vector3(0.0, -1.8, -5.0)
+	var won_rs: RallyState = RallyRules.evaluate_ball_events(rs, winner_ball, empty_events)
+	_assert_true(won_rs.phase == RallyState.Phase.POINT_OVER and won_rs.player_score == 1,
+		"Falling ball past opponent baseline below table height must award winner point immediately without waiting for floor")
+
+	var miss_ball: BallState = BallState.new()
+	miss_ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	miss_ball.bounces_opponent_side = 0
+	miss_ball.position = Vector3(1.10, TableSpec.TABLE_HEIGHT - 0.24, -0.80)
+	miss_ball.velocity = Vector3(1.5, -2.0, -4.0)
+	var miss_rs: RallyState = RallyRules.evaluate_ball_events(rs, miss_ball, empty_events)
+	_assert_true(miss_rs.phase == RallyState.Phase.POINT_OVER and miss_rs.opponent_score == 1,
+		"Wide miss dropping below table height outside table must award point to receiver immediately without waiting for floor")
+
+	var low_save_ball: BallState = BallState.new()
+	low_save_ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	low_save_ball.bounces_opponent_side = 0
+	low_save_ball.position = Vector3(0.0, TableSpec.TABLE_HEIGHT - 0.24, 1.65)
+	low_save_ball.velocity = Vector3(0.0, 3.2, -6.5)
+	var live_rs: RallyState = RallyRules.evaluate_ball_events(rs, low_save_ball, empty_events)
+	_assert_true(live_rs.phase == RallyState.Phase.IN_RALLY,
+		"Rising under-table save struck upward must remain IN_RALLY")
 	return true
 
 
@@ -446,8 +480,28 @@ func _test_stroke_gesture_solver() -> bool:
 
 
 func _test_drill_manager() -> bool:
+	var singles: Array[DrillManager.DrillType] = DrillManager.all_single_drills()
+	var combos: Array[DrillManager.DrillType] = DrillManager.all_combo_drills()
+	_assert_true(singles.size() == 11, "Expected 11 single-shot practice drills, got %d" % singles.size())
+	_assert_true(combos.size() == 5, "Expected 5 combination practice drills, got %d" % combos.size())
+
 	var dm: DrillManager = DrillManager.new()
-	dm.set_drill(DrillManager.DrillType.FALKENBERG)
+	_assert_true(dm.active_drill == DrillManager.DrillType.SINGLE_TOPSPIN,
+		"Default Practice drill must be SINGLE_TOPSPIN")
+
+	for sd: DrillManager.DrillType in singles:
+		_assert_true(not DrillManager.is_combination(sd), "%s must classify as single shot" % DrillManager.drill_name(sd))
+		dm.set_drill(sd)
+		var fd: Dictionary = dm.next_feed_request()
+		var req: ShotRequest = fd["request"] as ShotRequest
+		var res: ShotResult = ShotSolver.solve(req)
+		_assert_true(res.launch_velocity.is_finite() and res.launch_velocity.length() > 2.0,
+			"Single drill %s must solve a valid live shot" % DrillManager.drill_name(sd))
+
+	for cd: DrillManager.DrillType in combos:
+		_assert_true(DrillManager.is_combination(cd), "%s must classify as combination drill" % DrillManager.drill_name(cd))
+
+	dm.set_drill(DrillManager.DrillType.COMBO_FALKENBERG)
 	var f1: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
 	var f2: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
 	var f3: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
@@ -462,11 +516,23 @@ func _test_drill_manager() -> bool:
 	_assert_true(dm.streak == 0 and dm.best_streak == 10,
 		"Miss must reset current streak while preserving best_streak")
 
-	dm.set_drill(DrillManager.DrillType.LOB_KILL_SMASH)
-	var d1: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
-	var d2: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
-	_assert_true(d1.topspin_input < -0.70 and d2.contact_position.y > 1.15,
-		"Lob-Kill-Smash drill must alternate heavy chop and high lob")
+	dm.set_drill(DrillManager.DrillType.COMBO_ATTACK_DEFEND)
+	var a1: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
+	var a2: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
+	var a3: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
+	_assert_true(a1.mode == TableSpec.ShotMode.DRIVE and a2.mode == TableSpec.ShotMode.CHOP and a3.contact_position.y > 1.15,
+		"Attack-Defend combo must cycle Loop -> Chop -> High Lob")
+
+	dm.set_drill(DrillManager.DrillType.COMBO_ALL_SHOTS_MIX)
+	var seen_modes: Dictionary = {}
+	var saw_compound_spin: bool = false
+	for _k: int in range(11):
+		var mix_req: ShotRequest = dm.next_feed_request()["request"] as ShotRequest
+		seen_modes[mix_req.mode] = true
+		if absf(mix_req.topspin_input) >= 0.70 and absf(mix_req.sidespin_input) >= 0.70:
+			saw_compound_spin = true
+	_assert_true(seen_modes.size() == 4 and saw_compound_spin,
+		"COMBO_ALL_SHOTS_MIX must cover all 4 ShotModes and compound spins across 11 feeds")
 	return true
 
 
