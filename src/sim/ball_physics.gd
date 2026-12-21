@@ -18,9 +18,10 @@ const _FLOOR_FRICTION: float = 0.25
 const _FLOOR_REST_HEIGHT_EPS: float = 0.0005
 const _FLOOR_REST_VERTICAL_SPEED_EPS: float = 0.05
 const _FLOOR_ROLL_DAMP_RATE: float = 2.5
-const _SPIN_BITE_GAIN: float = 0.65
-const _SPIN_BITE_REF_SPEED: float = 8.0
-const _SPIN_BITE_MAX_RATIO: float = 1.5
+const _SPIN_DRAG_COUPLING: float = 0.08
+const _SPIN_VERTICAL_BOUNCE_SHIFT: float = 0.045
+const _SLIP_FRICTION_GAIN: float = 0.38
+const _SLIP_FRICTION_REF_SPEED: float = 15.0
 const _TORSIONAL_SPIN_DAMP: float = 0.08
 const _POS_EPS: float = 0.00005
 
@@ -150,7 +151,15 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 					normal = _edge_normal(best_pos)
 					restitution = TableSpec.TABLE_RESTITUTION * 0.80
 
-				var bounce: Array[Vector3] = _apply_surface_bounce(hit_v, hit_w, normal, restitution, TableSpec.TABLE_FRICTION)
+				var bounce: Array[Vector3] = _apply_surface_bounce(
+					hit_v,
+					hit_w,
+					normal,
+					restitution,
+					TableSpec.TABLE_FRICTION,
+					TableSpec.TABLE_TANGENTIAL_RESTITUTION,
+					true
+				)
 				next_state.position = best_pos + normal * _POS_EPS
 				next_state.velocity = bounce[0]
 				next_state.spin = bounce[1]
@@ -164,7 +173,15 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 					next_state.velocity = Vector3(hit_v.x * 0.85, 0.0, hit_v.z * 0.85)
 					next_state.spin = hit_w * 0.85
 				else:
-					var floor_bounce: Array[Vector3] = _apply_surface_bounce(hit_v, hit_w, Vector3.UP, TableSpec.FLOOR_RESTITUTION, _FLOOR_FRICTION)
+					var floor_bounce: Array[Vector3] = _apply_surface_bounce(
+						hit_v,
+						hit_w,
+						Vector3.UP,
+						TableSpec.FLOOR_RESTITUTION,
+						_FLOOR_FRICTION,
+						0.0,
+						false
+					)
 					next_state.position = best_pos + Vector3.UP * _POS_EPS
 					next_state.velocity = floor_bounce[0]
 					next_state.spin = floor_bounce[1]
@@ -296,7 +313,8 @@ static func simulate_until_first_bounce(
 
 static func _acceleration(vel: Vector3, spin: Vector3) -> Vector3:
 	var speed: float = vel.length()
-	var drag: Vector3 = -_DRAG_FACTOR * speed * vel
+	var spin_ratio: float = clampf((spin.length() * TableSpec.BALL_RADIUS) / maxf(speed, 1.5), 0.0, 2.0)
+	var drag: Vector3 = -_DRAG_FACTOR * (1.0 + _SPIN_DRAG_COUPLING * spin_ratio) * speed * vel
 	var magnus: Vector3 = _MAGNUS_FACTOR * spin.cross(vel)
 	return Vector3(0.0, -TableSpec.GRAVITY, 0.0) + drag + magnus
 
@@ -378,25 +396,43 @@ static func _apply_surface_bounce(
 	spin: Vector3,
 	normal: Vector3,
 	restitution: float,
-	friction: float
+	friction: float,
+	tangential_restitution: float = 0.0,
+	apply_speed_restitution: bool = false
 ) -> Array[Vector3]:
 	var v_n: float = vel.dot(normal)
 	if v_n >= 0.0:
 		return [vel, spin]
 
-	var j_n: float = TableSpec.BALL_MASS * (1.0 + restitution) * (-v_n)
+	var impact_speed_n: float = -v_n
+	var eff_restitution: float = restitution
+	if apply_speed_restitution:
+		eff_restitution = clampf(
+			restitution - TableSpec.TABLE_RESTITUTION_SPEED_DROP * impact_speed_n,
+			0.72,
+			restitution + 0.02
+		)
+
 	var r: Vector3 = -normal * TableSpec.BALL_RADIUS
+	var v_tan: Vector3 = vel - normal * v_n
+	var spin_surface_vel: Vector3 = spin.cross(r)
+	spin_surface_vel -= normal * spin_surface_vel.dot(normal)
+
+	if apply_speed_restitution and v_tan.length() > 0.25:
+		var travel_dir: Vector3 = v_tan.normalized()
+		var spin_alignment: float = clampf((-spin_surface_vel.dot(travel_dir)) / 9.0, -1.0, 1.0)
+		eff_restitution = clampf(eff_restitution * (1.0 - _SPIN_VERTICAL_BOUNCE_SHIFT * spin_alignment), 0.68, 0.94)
+
+	var j_n: float = TableSpec.BALL_MASS * (1.0 + eff_restitution) * impact_speed_n
 	var v_contact: Vector3 = vel + spin.cross(r)
 	var v_slip: Vector3 = v_contact - normal * v_contact.dot(normal)
 	var slip_speed: float = v_slip.length()
 
 	var j_t: Vector3 = Vector3.ZERO
 	if slip_speed > 1e-6:
-		var j_stick: float = _HOLLOW_SPHERE_TANGENTIAL_MASS * slip_speed
-		var spin_tangential: Vector3 = spin.cross(r)
-		spin_tangential -= normal * spin_tangential.dot(normal)
-		var spin_bite: float = _spin_bite_multiplier(spin_tangential.length())
-		var j_max: float = friction * j_n * spin_bite
+		var j_stick: float = (1.0 + tangential_restitution) * _HOLLOW_SPHERE_TANGENTIAL_MASS * slip_speed
+		var slip_grip: float = 1.0 + _SLIP_FRICTION_GAIN * clampf(slip_speed / _SLIP_FRICTION_REF_SPEED, 0.0, 1.6)
+		var j_max: float = friction * slip_grip * j_n
 		j_t = -(v_slip / slip_speed) * minf(j_stick, j_max)
 
 	var v_post: Vector3 = vel + (normal * j_n + j_t) / TableSpec.BALL_MASS
@@ -423,8 +459,3 @@ static func _step_floor_roll(state: BallState, dt: float) -> void:
 	state.velocity.x *= damp
 	state.velocity.z *= damp
 	state.spin *= maxf(0.0, 1.0 - TableSpec.SPIN_DECAY_RATE * dt)
-
-
-static func _spin_bite_multiplier(tangential_spin_speed: float) -> float:
-	var ratio: float = clampf(tangential_spin_speed / _SPIN_BITE_REF_SPEED, 0.0, _SPIN_BITE_MAX_RATIO)
-	return 1.0 + _SPIN_BITE_GAIN * ratio

@@ -21,8 +21,10 @@ const DRAG_COEFF: float = 0.47
 const MAGNUS_COEFF: float = 0.000016
 const SPIN_DECAY_RATE: float = 0.35
 
-const TABLE_RESTITUTION: float = 0.86
-const TABLE_FRICTION: float = 0.32
+const TABLE_RESTITUTION: float = 0.87
+const TABLE_RESTITUTION_SPEED_DROP: float = 0.006
+const TABLE_FRICTION: float = 0.36
+const TABLE_TANGENTIAL_RESTITUTION: float = 0.14
 const EDGE_BAND: float = 0.025
 const NET_CORD_RESTITUTION: float = 0.45
 const NET_MESH_DAMPING: float = 0.15
@@ -82,9 +84,22 @@ static func is_on_table_edge(x: float, z: float) -> bool:
 	return ax >= HALF_WIDTH - EDGE_BAND or az >= HALF_LENGTH - EDGE_BAND
 
 
-static func spin_for_travel_direction(topspin_rate: float, sidespin_right_rate: float, dir_z: float) -> Vector3:
-	return Vector3(dir_z * topspin_rate, -sidespin_right_rate, 0.0)
+static func spin_for_travel_direction(
+	topspin_rate: float,
+	sidespin_right_rate: float,
+	dir_z: float,
+	corkscrew_right_rate: float = 0.0
+) -> Vector3:
+	return Vector3(dir_z * topspin_rate, -sidespin_right_rate, -corkscrew_right_rate)
 
 
 static func topspin_along_travel(spin: Vector3, dir_z: float) -> float:
 	return dir_z * spin.x
+
+
+static func sidespin_right_rate(spin: Vector3) -> float:
+	return -spin.y
+
+
+static func corkscrew_right_rate(spin: Vector3) -> float:
+	return -spin.z

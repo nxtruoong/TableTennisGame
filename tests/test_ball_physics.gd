@@ -20,6 +20,11 @@ func run_all() -> void:
 	_run_case("shot_solver_short_vs_long_push", _test_shot_solver_short_vs_long_push)
 	_run_case("shot_solver_sweet_spot_and_sidestep_bonus", _test_shot_solver_sweet_spot_and_sidestep_bonus)
 	_run_case("shot_solver_error_physics_and_smash", _test_shot_solver_error_physics_and_smash)
+	_run_case("fast_topspin_vs_flat_vs_backspin_bounce", _test_fast_topspin_vs_flat_vs_backspin_bounce)
+	_run_case("corkscrew_sidespin_table_bounce_kick", _test_corkscrew_sidespin_table_bounce_kick)
+	_run_case("ghost_ball_heavy_short_backspin_check", _test_ghost_ball_heavy_short_backspin_check)
+	_run_case("racket_incoming_sidespin_deflection_and_counter", _test_racket_incoming_sidespin_deflection_and_counter)
+	_run_case("spin_continuation_pace_borrowing_and_varied_speed", _test_spin_continuation_pace_borrowing_and_varied_speed)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -488,4 +493,160 @@ func _test_shot_solver_error_physics_and_smash() -> bool:
 	_assert_true(smash_res.launch_spin.length() < 25.0, "FLAT_HIT Smash should have minimal spin (got %.2f)" % smash_res.launch_spin.length())
 	_assert_true(smash_res.launch_velocity.length() > low_flat_res.launch_velocity.length(),
 		"Smash should launch faster than standard low FLAT_HIT")
+	return true
+
+
+func _test_fast_topspin_vs_flat_vs_backspin_bounce() -> bool:
+	var pos: Vector3 = Vector3(0.0, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.02, -0.5)
+	var vel: Vector3 = Vector3(0.0, -3.8, -12.0)
+
+	var top_state: BallState = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3(-420.0, 0.0, 0.0)))["final_state"]
+	var flat_state: BallState = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3.ZERO))["final_state"]
+	var back_state: BallState = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3(420.0, 0.0, 0.0)))["final_state"]
+
+	_assert_true(absf(top_state.velocity.z) > absf(flat_state.velocity.z) + 0.6,
+		"Fast 12 m/s topspin must exit table faster forward than flat (top=%.3f, flat=%.3f)" % [absf(top_state.velocity.z), absf(flat_state.velocity.z)])
+	_assert_true(absf(flat_state.velocity.z) > absf(back_state.velocity.z) + 0.15,
+		"Fast backspin must slow more than flat on bounce (flat=%.3f, back=%.3f)" % [absf(flat_state.velocity.z), absf(back_state.velocity.z)])
+	_assert_true(top_state.velocity.y < back_state.velocity.y - 0.12,
+		"Topspin must skid lower vertically than backspin on bounce (top_vy=%.3f, back_vy=%.3f)" % [top_state.velocity.y, back_state.velocity.y])
+	return true
+
+
+func _test_corkscrew_sidespin_table_bounce_kick() -> bool:
+	var pos: Vector3 = Vector3(0.0, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.02, -0.6)
+	var vel: Vector3 = Vector3(0.0, -3.6, -8.5)
+	var right_hook: Vector3 = TableSpec.spin_for_travel_direction(180.0, 220.0, -1.0, 140.0)
+	var left_hook: Vector3 = TableSpec.spin_for_travel_direction(180.0, -220.0, -1.0, -140.0)
+
+	var right_post: BallState = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, right_hook))["final_state"]
+	var left_post: BallState = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, left_hook))["final_state"]
+	var flat_post: BallState = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3.ZERO))["final_state"]
+
+	_assert_true(right_post.velocity.x > flat_post.velocity.x + 0.7,
+		"Right corkscrew sidespin must kick +X off table bounce (right_vx=%.3f, flat_vx=%.3f)" % [right_post.velocity.x, flat_post.velocity.x])
+	_assert_true(left_post.velocity.x < flat_post.velocity.x - 0.7,
+		"Left corkscrew sidespin must kick -X off table bounce (left_vx=%.3f, flat_vx=%.3f)" % [left_post.velocity.x, flat_post.velocity.x])
+
+	var req: ShotRequest = ShotRequest.new()
+	req.mode = TableSpec.ShotMode.DRIVE
+	req.sidespin_input = 1.0
+	req.topspin_input = 0.35
+	req.stroke_speed = 0.80
+	req.sidestep_tilted = true
+	var res: ShotResult = ShotSolver.solve(req)
+	_assert_true(absf(TableSpec.corkscrew_right_rate(res.launch_spin)) > 60.0,
+		"Sidespin Drive must impart corkscrew spin for table kick")
+	_assert_true(res.post_bounce_lateral_kick > 0.4,
+		"ShotResult must report positive lateral table kick on right sidespin Drive (got %.3f)" % res.post_bounce_lateral_kick)
+	return true
+
+
+func _test_ghost_ball_heavy_short_backspin_check() -> bool:
+	var pos: Vector3 = Vector3(0.0, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.02, -0.35)
+	var vel: Vector3 = Vector3(0.0, -3.4, -2.0)
+	var heavy_back: Vector3 = TableSpec.spin_for_travel_direction(-460.0, 0.0, -1.0, 0.0)
+	var flat_post: BallState = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3.ZERO))["final_state"]
+	var ghost_post: BallState = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, heavy_back))["final_state"]
+
+	_assert_true(ghost_post.velocity.z > flat_post.velocity.z + 1.5,
+		"Heavy short backspin must aggressively brake forward travel on bounce (ghost_vz=%.3f, flat_vz=%.3f)" % [ghost_post.velocity.z, flat_post.velocity.z])
+	_assert_true(ghost_post.velocity.z > 0.0,
+		"Ultra-heavy short backspin should reverse toward net on bounce (ghost_vz=%.3f)" % ghost_post.velocity.z)
+	return true
+
+
+func _test_racket_incoming_sidespin_deflection_and_counter() -> bool:
+	var in_spin: Vector3 = TableSpec.spin_for_travel_direction(40.0, 260.0, 1.0, 110.0)
+
+	var passive_req: ShotRequest = ShotRequest.new()
+	passive_req.striker = TableSpec.CourtSide.PLAYER
+	passive_req.contact_position = Vector3(0.0, 0.94, 1.10)
+	passive_req.incoming_velocity = Vector3(0.0, -0.4, 8.0)
+	passive_req.incoming_spin = in_spin
+	passive_req.target_xz = Vector2(0.0, -0.90)
+	passive_req.mode = TableSpec.ShotMode.FLAT_HIT
+	passive_req.stroke_speed = 0.45
+	passive_req.balance = 1.0
+
+	var countered_req: ShotRequest = ShotRequest.new()
+	countered_req.striker = passive_req.striker
+	countered_req.contact_position = passive_req.contact_position
+	countered_req.incoming_velocity = passive_req.incoming_velocity
+	countered_req.incoming_spin = in_spin
+	countered_req.target_xz = passive_req.target_xz
+	countered_req.mode = TableSpec.ShotMode.DRIVE
+	countered_req.sidespin_input = -0.95
+	countered_req.topspin_input = 0.50
+	countered_req.stroke_speed = 0.70
+	countered_req.balance = 1.0
+
+	var passive_res: ShotResult = ShotSolver.solve(passive_req)
+	var countered_res: ShotResult = ShotSolver.solve(countered_req)
+
+	_assert_true(passive_res.incoming_spin_deflection.x > 1.0,
+		"Uncompensated block against heavy incoming right sidespin must kick laterally +X (got %.3f)" % passive_res.incoming_spin_deflection.x)
+	_assert_true(absf(countered_res.incoming_spin_deflection.x) < 0.35,
+		"Counter-sidespin drive must neutralize incoming sidespin deflection (got %.3f)" % countered_res.incoming_spin_deflection.x)
+	_assert_true(countered_res.quality == TableSpec.ShotQuality.CLEAN,
+		"Countered sidespin return should stay CLEAN")
+	return true
+
+
+func _test_spin_continuation_pace_borrowing_and_varied_speed() -> bool:
+	var chop_dead: ShotRequest = ShotRequest.new()
+	chop_dead.mode = TableSpec.ShotMode.CHOP
+	chop_dead.topspin_input = -0.90
+	chop_dead.stroke_speed = 0.75
+	var chop_vs_top: ShotRequest = ShotRequest.new()
+	chop_vs_top.mode = TableSpec.ShotMode.CHOP
+	chop_vs_top.topspin_input = -0.90
+	chop_vs_top.stroke_speed = 0.75
+	chop_vs_top.incoming_velocity = Vector3(0.0, -0.5, 11.0)
+	chop_vs_top.incoming_spin = TableSpec.spin_for_travel_direction(320.0, 0.0, 1.0)
+
+	var chop_dead_res: ShotResult = ShotSolver.solve(chop_dead)
+	var chop_top_res: ShotResult = ShotSolver.solve(chop_vs_top)
+	_assert_true(chop_top_res.spin_transfer_bonus > 0.15,
+		"Chopping heavy incoming topspin must award spin continuation bonus (got %.3f)" % chop_top_res.spin_transfer_bonus)
+	_assert_true(chop_top_res.launch_spin.length() > chop_dead_res.launch_spin.length() * 1.15,
+		"Chopping heavy incoming topspin must generate heavier backspin than chopping dead ball")
+
+	var slow_loop: ShotRequest = ShotRequest.new()
+	slow_loop.contact_position = Vector3(0.0, 0.98, 1.15)
+	slow_loop.target_xz = Vector2(0.0, -1.15)
+	slow_loop.mode = TableSpec.ShotMode.DRIVE
+	slow_loop.topspin_input = 1.0
+	slow_loop.stroke_speed = 0.32
+	slow_loop.stroke_distance = 0.70
+
+	var power_drive: ShotRequest = ShotRequest.new()
+	power_drive.contact_position = slow_loop.contact_position
+	power_drive.target_xz = slow_loop.target_xz
+	power_drive.mode = TableSpec.ShotMode.DRIVE
+	power_drive.topspin_input = 0.80
+	power_drive.stroke_speed = 0.80
+	power_drive.stroke_distance = 0.85
+	power_drive.in_sweet_spot = true
+
+	var borrowed_drive: ShotRequest = ShotRequest.new()
+	borrowed_drive.contact_position = slow_loop.contact_position
+	borrowed_drive.target_xz = slow_loop.target_xz
+	borrowed_drive.mode = TableSpec.ShotMode.DRIVE
+	borrowed_drive.topspin_input = 0.80
+	borrowed_drive.stroke_speed = 0.80
+	borrowed_drive.stroke_distance = 0.85
+	borrowed_drive.in_sweet_spot = true
+	borrowed_drive.incoming_velocity = Vector3(0.0, -0.4, 14.0)
+
+	var slow_res: ShotResult = ShotSolver.solve(slow_loop)
+	var power_res: ShotResult = ShotSolver.solve(power_drive)
+	var borrow_res: ShotResult = ShotSolver.solve(borrowed_drive)
+
+	_assert_true(slow_res.launch_velocity.length() < power_res.launch_velocity.length() - 3.5,
+		"Slow spinny loop must launch distinctly slower than power drive (slow=%.2f, power=%.2f)" % [slow_res.launch_velocity.length(), power_res.launch_velocity.length()])
+	_assert_true(slow_res.launch_spin.length() > 300.0,
+		"Slow spinny loop must still generate heavy topspin (> 300 rad/s, got %.1f)" % slow_res.launch_spin.length())
+	_assert_true(borrow_res.launch_velocity.length() > power_res.launch_velocity.length() + 0.5,
+		"Borrowing fast incoming pace must boost counter-drive speed (borrow=%.2f, power=%.2f)" % [borrow_res.launch_velocity.length(), power_res.launch_velocity.length()])
 	return true

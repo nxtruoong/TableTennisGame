@@ -6,7 +6,7 @@ const _BASE_CLEAN_TIMING_WINDOW: float = 0.14
 const _BASE_SWEET_TIMING_WINDOW: float = 0.08
 const _SWEET_SPOT_WINDOW_MULT: float = 1.45
 const _SIDESTEP_WINDOW_MULT: float = 1.30
-const _SOLVER_MAX_ITERS: int = 14
+const _SOLVER_MAX_ITERS: int = 16
 const _SOLVER_CONVERGENCE_M: float = 0.012
 const _MAGNUS_FACTOR: float = TableSpec.MAGNUS_COEFF / TableSpec.BALL_MASS
 const _DRAG_FACTOR: float = (
@@ -30,6 +30,15 @@ static func solve(request: ShotRequest) -> ShotResult:
 	)
 	result.is_smash = is_smash
 
+	var in_dir_z: float = (
+		signf(request.incoming_velocity.z)
+		if absf(request.incoming_velocity.z) > 0.1
+		else -dir_z
+	)
+	var incoming_topspin: float = TableSpec.topspin_along_travel(request.incoming_spin, in_dir_z)
+	var incoming_sidespin_right: float = TableSpec.sidespin_right_rate(request.incoming_spin)
+	var incoming_speed: float = request.incoming_velocity.length()
+
 	var profile: Dictionary = _mode_profile(
 		request.mode,
 		nominal_speed,
@@ -39,6 +48,8 @@ static func solve(request: ShotRequest) -> ShotResult:
 		request.in_sweet_spot,
 		request.sidestep_tilted,
 		is_smash,
+		incoming_speed,
+		incoming_topspin,
 		dir_z
 	)
 
@@ -46,6 +57,7 @@ static func solve(request: ShotRequest) -> ShotResult:
 	var launch_spin: Vector3 = profile["spin"]
 	var desired_speed: float = profile["speed"]
 	var min_clearance: float = profile["min_clearance"]
+	result.spin_transfer_bonus = profile["spin_transfer_bonus"]
 
 	var clean_vel: Vector3 = _solve_clean_ballistic(
 		request.contact_position,
@@ -67,31 +79,36 @@ static func solve(request: ShotRequest) -> ShotResult:
 	var clean_window: float = _BASE_CLEAN_TIMING_WINDOW * timing_scale
 	var sweet_window: float = _BASE_SWEET_TIMING_WINDOW * timing_scale
 
-	var in_dir_z: float = (
-		signf(request.incoming_velocity.z)
-		if absf(request.incoming_velocity.z) > 0.1
-		else -dir_z
-	)
-	var incoming_topspin: float = TableSpec.topspin_along_travel(request.incoming_spin, in_dir_z)
 	var mismatch: Dictionary = _evaluate_spin_mismatch(
 		incoming_topspin,
+		incoming_sidespin_right,
 		request.mode,
 		topspin_in,
+		sidespin_in,
+		nominal_speed,
 		is_smash,
+		request.in_sweet_spot,
 		absf(request.timing_error) <= clean_window
 	)
 	var backspin_mismatch: float = mismatch["backspin_mismatch"]
 	var topspin_mismatch: float = mismatch["topspin_mismatch"]
+	var sidespin_kick_x: float = mismatch["sidespin_kick_x"]
 
 	var final_vel: Vector3 = clean_vel
 	var final_spin: Vector3 = launch_spin
+	var deflection: Vector3 = Vector3.ZERO
 
 	if backspin_mismatch > 0.0:
-		final_vel.y -= backspin_mismatch * 2.4
-		final_vel.z *= lerpf(1.0, 0.88, clampf(backspin_mismatch, 0.0, 1.0))
+		deflection.y -= backspin_mismatch * 2.55
+		deflection.z += final_vel.z * (lerpf(1.0, 0.86, clampf(backspin_mismatch, 0.0, 1.0)) - 1.0)
 	if topspin_mismatch > 0.0:
-		final_vel.y += topspin_mismatch * 2.2
-		final_vel.z += dir_z * topspin_mismatch * 1.4
+		deflection.y += topspin_mismatch * 2.35
+		deflection.z += dir_z * topspin_mismatch * 1.45
+	if absf(sidespin_kick_x) > 0.001:
+		deflection.x += sidespin_kick_x
+
+	final_vel += deflection
+	result.incoming_spin_deflection = deflection
 
 	var balance_deficit: float = maxf(0.0, 0.85 - clamped_balance) / 0.85
 	if balance_deficit > 0.0:
@@ -101,7 +118,7 @@ static func solve(request: ShotRequest) -> ShotResult:
 		if absf(request.timing_error) > 0.01:
 			scatter_sign = signf(request.timing_error)
 		final_vel.x += scatter_sign * balance_deficit * 1.35
-		final_spin *= lerpf(1.0, 0.70, balance_deficit)
+		final_spin *= lerpf(1.0, 0.68, balance_deficit)
 
 	var abs_timing: float = absf(request.timing_error)
 	if abs_timing > clean_window:
@@ -121,6 +138,7 @@ static func solve(request: ShotRequest) -> ShotResult:
 		clamped_balance,
 		backspin_mismatch,
 		topspin_mismatch,
+		absf(sidespin_kick_x),
 		request.timing_error,
 		clean_window,
 		sweet_window,
@@ -137,6 +155,19 @@ static func solve(request: ShotRequest) -> ShotResult:
 	var sample: Dictionary = BallPhysics.simulate_until_first_bounce(verify_state, 2.2, TableSpec.FIXED_DT)
 	result.expected_landing_xz = sample["landing_xz"]
 	result.net_clearance = sample["net_clearance"]
+
+	var post_state: BallState = sample["final_state"] as BallState
+	result.post_bounce_velocity = post_state.velocity
+	if sample["bounced_on_table"]:
+		var flat_ref_state: BallState = BallState.new()
+		flat_ref_state.position = Vector3(post_state.position.x, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.015, post_state.position.z)
+		flat_ref_state.velocity = Vector3(final_vel.x, -maxf(absf(post_state.velocity.y) / TableSpec.TABLE_RESTITUTION, 1.0), final_vel.z)
+		flat_ref_state.spin = Vector3.ZERO
+		var flat_bounce: Dictionary = BallPhysics.simulate_until_first_bounce(flat_ref_state, 0.2, TableSpec.FIXED_DT)
+		var flat_post: Vector3 = (flat_bounce["final_state"] as BallState).velocity
+		result.post_bounce_lateral_kick = post_state.velocity.x - flat_post.x
+		result.post_bounce_forward_kick = (post_state.velocity.z - flat_post.z) * dir_z
+
 	return result
 
 
@@ -149,59 +180,84 @@ static func _mode_profile(
 	in_sweet_spot: bool,
 	sidestep_tilted: bool,
 	is_smash: bool,
+	incoming_speed: float,
+	incoming_topspin: float,
 	dir_z: float
 ) -> Dictionary:
 	var speed: float = 9.0
 	var topspin_rate: float = 0.0
 	var sidespin_rate: float = 0.0
+	var corkscrew_rate: float = 0.0
 	var min_clearance: float = 0.07
+	var spin_transfer_bonus: float = 0.0
 
 	var sweet_attack_mult: float = 1.0
 	var sweet_spin_mult: float = 1.0
 	if in_sweet_spot:
-		sweet_attack_mult = 1.15 + (0.06 if sidestep_tilted else 0.0)
-		sweet_spin_mult = 1.22 + (0.10 if sidestep_tilted else 0.0)
+		sweet_attack_mult = 1.14 + (0.06 if sidestep_tilted else 0.0)
+		sweet_spin_mult = 1.20 + (0.10 if sidestep_tilted else 0.0)
+
+	var pace_borrow: float = clampf((incoming_speed - 6.5) / 10.0, 0.0, 1.0)
 
 	match mode:
 		TableSpec.ShotMode.DRIVE:
-			speed = lerpf(7.6, 13.4, nominal_speed) * lerpf(0.92, 1.06, stroke_distance) * sweet_attack_mult
-			var base_top: float = lerpf(55.0, 260.0, clampf(0.25 + 0.75 * maxf(topspin_in, 0.0), 0.0, 1.0))
+			var is_slow_spinny_loop: bool = nominal_speed < 0.50 and topspin_in >= 0.55
+			speed = lerpf(6.6, 15.2, nominal_speed) * lerpf(0.90, 1.08, stroke_distance) * sweet_attack_mult
+			speed += pace_borrow * lerpf(0.6, 1.8, nominal_speed)
+			var base_top: float = lerpf(90.0, 390.0, clampf(0.20 + 0.80 * maxf(topspin_in, 0.0), 0.0, 1.0))
 			if topspin_in < 0.0:
-				base_top = lerpf(55.0, -70.0, -topspin_in)
-			var drive_spin_mult: float = 1.0
-			if in_sweet_spot:
-				drive_spin_mult = 1.20 + (0.12 if sidestep_tilted else 0.0)
-			topspin_rate = base_top * lerpf(0.7, 1.15, nominal_speed) * drive_spin_mult
-			sidespin_rate = sidespin_in * lerpf(90.0, 210.0, nominal_speed) * drive_spin_mult
-			min_clearance = 0.045 if in_sweet_spot else 0.085
+				base_top = lerpf(70.0, -90.0, -topspin_in)
+			if is_slow_spinny_loop:
+				base_top *= 1.18
+			if incoming_topspin < -80.0 and topspin_in >= 0.45:
+				spin_transfer_bonus = clampf((-incoming_topspin - 80.0) / 360.0, 0.0, 0.25)
+			var drive_spin_mult: float = (
+				(1.0 + spin_transfer_bonus + pace_borrow * 0.14)
+				* (1.20 + (0.12 if sidestep_tilted else 0.0) if in_sweet_spot else 1.0)
+			)
+			topspin_rate = base_top * lerpf(0.80, 1.15, nominal_speed) * drive_spin_mult
+			sidespin_rate = sidespin_in * lerpf(110.0, 270.0, nominal_speed) * drive_spin_mult
+			corkscrew_rate = sidespin_rate * (0.58 if sidestep_tilted else 0.46)
+			if is_slow_spinny_loop:
+				min_clearance = 0.11
+			else:
+				min_clearance = lerpf(0.045, 0.030, pace_borrow) if in_sweet_spot else 0.080
 
 		TableSpec.ShotMode.CHOP:
-			speed = lerpf(5.4, 8.4, nominal_speed) * lerpf(0.92, 1.08, stroke_distance)
+			speed = lerpf(4.9, 8.6, nominal_speed) * lerpf(0.90, 1.08, stroke_distance)
 			var back_intensity: float = clampf(0.55 + 0.45 * maxf(-topspin_in, 0.0), 0.0, 1.0)
-			topspin_rate = -lerpf(140.0, 310.0, back_intensity * lerpf(0.65, 1.0, nominal_speed)) * sweet_spin_mult
-			sidespin_rate = sidespin_in * lerpf(80.0, 190.0, nominal_speed) * sweet_spin_mult
-			min_clearance = 0.14
+			if incoming_topspin > 80.0:
+				spin_transfer_bonus = clampf((incoming_topspin - 80.0) / 340.0, 0.0, 0.32)
+			topspin_rate = -lerpf(170.0, 420.0, back_intensity * lerpf(0.65, 1.0, nominal_speed)) * sweet_spin_mult * (1.0 + spin_transfer_bonus)
+			sidespin_rate = sidespin_in * lerpf(90.0, 230.0, nominal_speed) * sweet_spin_mult
+			corkscrew_rate = sidespin_rate * 0.42
+			min_clearance = 0.135
 
 		TableSpec.ShotMode.PUSH:
-			speed = lerpf(3.9, 6.7, stroke_distance)
+			speed = lerpf(3.4, 7.2, stroke_distance)
 			var spin_effort: float = clampf(nominal_speed, 0.1, 1.0)
-			var push_back_bias: float = clampf(0.6 + 0.4 * maxf(-topspin_in, 0.0), 0.0, 1.0)
-			topspin_rate = -lerpf(45.0, 240.0, spin_effort) * push_back_bias * (1.12 if in_sweet_spot else 1.0)
-			sidespin_rate = sidespin_in * lerpf(35.0, 145.0, spin_effort)
-			min_clearance = 0.085
+			var push_back_bias: float = clampf(0.58 + 0.42 * maxf(-topspin_in, 0.0), 0.0, 1.0)
+			if incoming_topspin < -70.0:
+				spin_transfer_bonus = clampf((-incoming_topspin - 70.0) / 420.0, 0.0, 0.18)
+			topspin_rate = -lerpf(45.0, 320.0, spin_effort) * push_back_bias * (1.12 if in_sweet_spot else 1.0) * (1.0 + spin_transfer_bonus)
+			sidespin_rate = sidespin_in * lerpf(40.0, 180.0, spin_effort)
+			corkscrew_rate = sidespin_rate * 0.36
+			min_clearance = 0.075
 
 		TableSpec.ShotMode.FLAT_HIT:
-			var base_flat: float = lerpf(15.2, 20.5, nominal_speed) if is_smash else lerpf(10.8, 15.8, nominal_speed)
-			speed = base_flat * sweet_attack_mult
+			var base_flat: float = lerpf(16.2, 22.0, nominal_speed) if is_smash else lerpf(10.8, 16.0, nominal_speed)
+			speed = base_flat * sweet_attack_mult + pace_borrow * (2.2 if is_smash else 1.4)
 			topspin_rate = topspin_in * 18.0
 			sidespin_rate = sidespin_in * 16.0
-			min_clearance = 0.04 if is_smash else 0.065
+			corkscrew_rate = 0.0
+			min_clearance = 0.038 if is_smash else 0.062
 
-	var spin_vec: Vector3 = TableSpec.spin_for_travel_direction(topspin_rate, sidespin_rate, dir_z)
+	var spin_vec: Vector3 = TableSpec.spin_for_travel_direction(topspin_rate, sidespin_rate, dir_z, corkscrew_rate)
 	return {
 		"speed": speed,
 		"spin": spin_vec,
 		"min_clearance": min_clearance,
+		"spin_transfer_bonus": spin_transfer_bonus,
 	}
 
 
@@ -213,7 +269,7 @@ static func _resolve_target_xz(
 ) -> Vector2:
 	var resolved_x: float = clampf(target_xz.x, -TableSpec.HALF_WIDTH + 0.05, TableSpec.HALF_WIDTH - 0.05)
 	if mode == TableSpec.ShotMode.PUSH:
-		var push_depth: float = lerpf(0.35, 1.18, stroke_distance)
+		var push_depth: float = lerpf(0.32, 1.20, stroke_distance)
 		return Vector2(resolved_x, dir_z * push_depth)
 	var depth: float = absf(target_xz.y)
 	if signf(target_xz.y) != dir_z or depth < 0.2:
@@ -231,7 +287,7 @@ static func _solve_clean_ballistic(
 ) -> Vector3:
 	var delta_xz: Vector2 = target_xz - Vector2(start_pos.x, start_pos.z)
 	var dist_xz: float = maxf(delta_xz.length(), 0.1)
-	var flight_t: float = clampf(dist_xz / maxf(desired_speed * 0.80, 2.2), 0.10, 0.95)
+	var flight_t: float = clampf(dist_xz / maxf(desired_speed * 0.80, 2.2), 0.09, 0.95)
 	var table_y: float = TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS
 
 	var drag_boost: float = 1.0 + 0.5 * _DRAG_FACTOR * dist_xz
@@ -269,9 +325,9 @@ static func _solve_clean_ballistic(
 			var deficit: float = (
 				(min_clearance - clearance)
 				if clearance > -100.0
-				else 0.18
+				else 0.14
 			)
-			vel.y += clampf((deficit + 0.015) / t_net_actual, 0.25, 3.2)
+			vel.y += clampf((deficit + 0.010) / t_net_actual, 0.12, 2.4)
 			if hit_net and sample["net_contact_type"] == TableSpec.ContactType.NET_MESH:
 				vel.z = dir_z * maxf(absf(vel.z) * 0.95, 2.5)
 			continue
@@ -288,7 +344,11 @@ static func _solve_clean_ballistic(
 		var t_plane: float = maxf(sample["table_plane_time"], 0.10)
 		var gain: float = 0.85 if iter < 8 else 0.70
 		vel.x += (err_xz.x / t_plane) * gain
-		vel.z += (err_xz.y / t_plane) * gain
+		var long_overshoot: float = -err_xz.y * dir_z
+		if long_overshoot > 0.03 and clearance > min_clearance + 0.025 and vel.length() < desired_speed:
+			vel.y -= clampf(long_overshoot * 1.6, 0.05, 0.65)
+		else:
+			vel.z += (err_xz.y / t_plane) * gain
 		if vel.z * dir_z < 1.5:
 			vel.z = dir_z * 1.5
 
@@ -297,13 +357,18 @@ static func _solve_clean_ballistic(
 
 static func _evaluate_spin_mismatch(
 	incoming_topspin: float,
+	incoming_sidespin_right: float,
 	mode: TableSpec.ShotMode,
 	topspin_in: float,
+	sidespin_in: float,
+	nominal_speed: float,
 	is_smash: bool,
+	in_sweet_spot: bool,
 	within_clean_timing: bool
 ) -> Dictionary:
 	var backspin_mismatch: float = 0.0
 	var topspin_mismatch: float = 0.0
+	var sidespin_kick_x: float = 0.0
 
 	if incoming_topspin < -70.0:
 		var severity: float = clampf((-incoming_topspin - 70.0) / 180.0, 0.0, 1.5)
@@ -331,9 +396,23 @@ static func _evaluate_spin_mismatch(
 				counter = 0.50 if is_smash else 0.15
 		topspin_mismatch = severity * (1.0 - counter)
 
+	var abs_in_side: float = absf(incoming_sidespin_right)
+	if abs_in_side > 55.0:
+		var side_severity: float = clampf((abs_in_side - 55.0) / 190.0, 0.0, 1.4)
+		var side_sign: float = signf(incoming_sidespin_right)
+		var counter_side: float = clampf((-sidespin_in * side_sign) * 0.95, 0.0, 1.0)
+		var brush_override: float = (
+			clampf((nominal_speed - 0.55) / 0.45, 0.0, 0.55) + (0.25 if in_sweet_spot else 0.0)
+			if mode == TableSpec.ShotMode.DRIVE and within_clean_timing
+			else 0.0
+		)
+		var residual: float = maxf(0.0, 1.0 - maxf(counter_side, brush_override))
+		sidespin_kick_x = side_sign * side_severity * residual * 2.1
+
 	return {
 		"backspin_mismatch": backspin_mismatch,
 		"topspin_mismatch": topspin_mismatch,
+		"sidespin_kick_x": sidespin_kick_x,
 	}
 
 
@@ -341,6 +420,7 @@ static func _classify_quality(
 	balance: float,
 	backspin_mismatch: float,
 	topspin_mismatch: float,
+	abs_sidespin_kick: float,
 	timing_error: float,
 	clean_window: float,
 	sweet_window: float,
@@ -348,7 +428,7 @@ static func _classify_quality(
 ) -> TableSpec.ShotQuality:
 	if balance < 0.40:
 		return TableSpec.ShotQuality.OFF_BALANCE_POPUP
-	if backspin_mismatch >= 0.35 or topspin_mismatch >= 0.35:
+	if backspin_mismatch >= 0.35 or topspin_mismatch >= 0.35 or abs_sidespin_kick >= 0.95:
 		return TableSpec.ShotQuality.SPIN_MISMATCH
 	if timing_error < -clean_window:
 		return TableSpec.ShotQuality.EARLY

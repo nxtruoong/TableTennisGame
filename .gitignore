@@ -30,4 +30,5 @@ Thumbs.db
 tools/mocap/.venv/
 tools/mocap/models/*.task
 tools/mocap/debug/
+**/__pycache__/
 *.mp4
