@@ -893,4 +893,6 @@ func _test_contact_phase_physics() -> bool:
 		"Below-table under-loop must add heavy lifting brush spin (low=%.0f, apex=%.0f)" % [low_res.launch_spin.length(), apex_res.launch_spin.length()])
 	_assert_true(low_res.net_clearance > rise_res.net_clearance + 0.02,
 		"Below-table under-loop must lift with higher net safety clearance (low=%.3f, rise=%.3f)" % [low_res.net_clearance, rise_res.net_clearance])
+	_assert_true(rise_res.post_bounce_forward_kick > 0.35,
+		"Heavy topspin drive must report positive pre-bounce-relative forward kick (got %+.2f)" % rise_res.post_bounce_forward_kick)
 	return true

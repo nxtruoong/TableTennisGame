@@ -313,6 +313,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_Y:
 			if _court_mode == CourtMode.AI_MATCH:
 				_ai_rubber_index = (_ai_rubber_index + 1) % 4
+				_sync_opponent_kit_color()
 				_update_hud()
 		KEY_X:
 			if _court_mode == CourtMode.BALL_MACHINE:
@@ -1128,10 +1129,10 @@ func _update_dynamic_camera(delta: float) -> void:
 		)
 	if _court_mode != CourtMode.SHOWCASE and _camera_index == 0:
 		var track_x: float = _player_fw.position_xz.x * 0.45
-		var track_z: float = maxf(2.65, _player_fw.position_xz.y + 1.05)
-		var desired_pos: Vector3 = Vector3(track_x, 1.98, track_z) + shake_offset
+		var track_z: float = maxf(2.92, _player_fw.position_xz.y + 1.18)
+		var desired_pos: Vector3 = Vector3(track_x, 2.04, track_z) + shake_offset
 		_camera.position = _camera.position.lerp(desired_pos, clampf(1.0 - exp(-8.0 * delta), 0.0, 1.0))
-		_camera.look_at(Vector3(track_x * 0.45, 0.84, -0.45), Vector3.UP)
+		_camera.look_at(Vector3(track_x * 0.45, 0.84, -0.35), Vector3.UP)
 	elif shake_offset.length_squared() > 0.0:
 		_camera.position += shake_offset * 0.25
 
@@ -1340,9 +1341,10 @@ func _build_court() -> void:
 func _build_players() -> void:
 	_player_rig = PlayerRigController.new()
 	_player_rig.name = "PlayerRigController"
-	_player_rig.position = Vector3(0.18, 0.0, 1.72)
+	_player_rig.position = Vector3(0.18, 0.0, 1.84)
 	_player_rig.rotation_degrees = Vector3(0.0, 180.0, 0.0)
 	add_child(_player_rig)
+	_player_rig.set_body_tint(Color("#4E74AE"))
 
 	_player_zone_visual = StrikeZoneVisual.new()
 	_player_zone_visual.name = "PlayerStrikeZoneVisual"
@@ -1351,11 +1353,26 @@ func _build_players() -> void:
 
 	_opp_rig = PlayerRigController.new()
 	_opp_rig.name = "OpponentRigController"
-	_opp_rig.position = Vector3(-0.18, 0.0, -1.72)
+	_opp_rig.position = Vector3(-0.18, 0.0, -1.84)
 	_opp_rig.rotation_degrees = Vector3.ZERO
 	add_child(_opp_rig)
 	_opp_rig.set_body_silhouette_alpha(1.0)
+	_sync_opponent_kit_color()
 	_sync_rig_speed_scale()
+
+
+func _sync_opponent_kit_color() -> void:
+	if _opp_rig == null:
+		return
+	match _ai_rubber_index:
+		1:
+			_opp_rig.set_body_tint(Color("#723244"))
+		2:
+			_opp_rig.set_body_tint(Color("#2D5646"))
+		3:
+			_opp_rig.set_body_tint(Color("#543A68"))
+		_:
+			_opp_rig.set_body_tint(Color("#2E384B"))
 
 
 func _sync_rig_speed_scale() -> void:
@@ -1528,17 +1545,17 @@ func _build_camera() -> void:
 func _apply_camera_preset() -> void:
 	match _camera_index:
 		0:
-			_camera.position = Vector3(0.0, 1.95, 2.75)
-			_camera.look_at(Vector3(0.0, 0.86, -0.35), Vector3.UP)
+			_camera.position = Vector3(0.0, 2.04, 2.98)
+			_camera.look_at(Vector3(0.0, 0.84, -0.35), Vector3.UP)
 		1:
-			_camera.position = Vector3(2.85, 1.48, 0.0)
-			_camera.look_at(Vector3(0.0, 0.90, 0.0), Vector3.UP)
+			_camera.position = Vector3(2.88, 1.52, 0.0)
+			_camera.look_at(Vector3(0.0, 0.88, 0.0), Vector3.UP)
 		2:
 			_camera.position = Vector3(0.0, 3.65, 0.01)
 			_camera.look_at(Vector3(0.0, TableSpec.TABLE_HEIGHT, 0.0), Vector3.UP)
 		3:
-			_camera.position = Vector3(0.82, 1.32, 0.58)
-			_camera.look_at(Vector3(0.22, 0.96, 1.52), Vector3.UP)
+			_camera.position = Vector3(0.84, 1.32, 0.72)
+			_camera.look_at(Vector3(0.18, 0.96, 1.66), Vector3.UP)
 	if _player_rig != null:
 		_player_rig.set_body_silhouette_alpha(_BEHIND_CAMERA_BODY_ALPHA if _camera_index == 0 else 1.0)
 
@@ -1547,41 +1564,51 @@ func _build_hud() -> void:
 	var layer: CanvasLayer = CanvasLayer.new()
 	add_child(layer)
 
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = Color(0.06, 0.08, 0.13, 0.80)
+	style.border_color = Color(0.24, 0.42, 0.68, 0.65)
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(8)
+
 	var panel: PanelContainer = PanelContainer.new()
-	panel.position = Vector2(16.0, 16.0)
+	panel.position = Vector2(12.0, 12.0)
+	panel.add_theme_stylebox_override("panel", style)
 	layer.add_child(panel)
 
 	var margin: MarginContainer = MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", 14)
-	margin.add_theme_constant_override("margin_right", 14)
-	margin.add_theme_constant_override("margin_top", 10)
-	margin.add_theme_constant_override("margin_bottom", 10)
+	margin.add_theme_constant_override("margin_left", 12)
+	margin.add_theme_constant_override("margin_right", 12)
+	margin.add_theme_constant_override("margin_top", 8)
+	margin.add_theme_constant_override("margin_bottom", 8)
 	panel.add_child(margin)
 
 	_hud_label = Label.new()
+	_hud_label.add_theme_font_size_override("font_size", 13)
 	margin.add_child(_hud_label)
 
 	_help_panel = PanelContainer.new()
-	_help_panel.position = Vector2(16.0, 210.0)
+	_help_panel.position = Vector2(12.0, 138.0)
+	_help_panel.add_theme_stylebox_override("panel", style)
 	_help_panel.visible = false
 	layer.add_child(_help_panel)
 	var help_margin: MarginContainer = MarginContainer.new()
-	help_margin.add_theme_constant_override("margin_left", 14)
-	help_margin.add_theme_constant_override("margin_right", 14)
-	help_margin.add_theme_constant_override("margin_top", 10)
-	help_margin.add_theme_constant_override("margin_bottom", 10)
+	help_margin.add_theme_constant_override("margin_left", 12)
+	help_margin.add_theme_constant_override("margin_right", 12)
+	help_margin.add_theme_constant_override("margin_top", 8)
+	help_margin.add_theme_constant_override("margin_bottom", 8)
 	_help_panel.add_child(help_margin)
 	var help_lbl: Label = Label.new()
+	help_lbl.add_theme_font_size_override("font_size", 13)
 	help_lbl.text = "\n".join([
 		"QUICK CONTROLS [F1 to hide]",
-		"[M] Mode (Showcase / Ball Machine / 1v1 AI)",
-		"[WASD] Step  [Double-Tap] Sidestep  [Shift] Dive  [Alt] Split-Step",
-		"[LMB] Serve / Drive (Swipe Down=Chop)  [RMB] Sidespin",
-		"[Q] Short/Long Push  [F] Chop  [E] Flat / Kill Smash",
-		"[Space] Focus Slow-Mo  [K] 0.35x Broadcast Replay",
-		"[P] Player Rubber  [Y] AI Style  [T] AI Difficulty  [V] Serve Style",
-		"[X] Pro Footwork Drills  [O] Best-of-5 / 1-Game  [N] AI vs AI Demo  [L] Zero-Spin Arc",
-		"[C] Camera  [H] Hardcore  [G] Ghost Trail  [U] Mute Audio",
+		"[M] Mode (Showcase / Ball Machine / 1v1 AI)   [C] Camera   [U] Mute",
+		"[WASD] Step   [Double-Tap] Sidestep   [Shift] Dive   [Alt] Split-Step",
+		"[LMB] Serve / Drive (Swipe Down=Chop)   [RMB] Sidespin",
+		"[Q] Short/Long Push   [F] Chop   [E] Flat / Kill Smash",
+		"[Space] Focus Slow-Mo   [K] 0.35x Broadcast Replay",
+		"[P] Player Rubber   [Y] AI Style   [T] AI Difficulty   [V] Serve Style",
+		"[X] Pro Drills   [O] Best-of-5 / 1-Game   [N] AIvAI Demo   [L] Zero-Spin Arc",
+		"[H] Hardcore   [G] Ghost Trail   [R] Replay/Reset   [ [ / ] ] Rig Actions",
 	])
 	help_margin.add_child(help_lbl)
 
@@ -1608,9 +1635,9 @@ func _update_hud() -> void:
 	if _court_mode != CourtMode.SHOWCASE:
 		var tier_name: String = PlayerFootworkState.Tier.keys()[_player_fw.tier]
 		var ai_tier: String = PlayerFootworkState.Tier.keys()[_opp_fw.tier]
-		var set_tag: String = "Sets %d-%d [Bo5 - O] | " % [_rally_state.player_games, _rally_state.opponent_games] if _rally_state.games_to_win > 1 else "[1-Game - O] | "
+		var set_tag: String = "Sets %d-%d [Bo5-O] | " % [_rally_state.player_games, _rally_state.opponent_games] if _rally_state.games_to_win > 1 else "[1G-O] | "
 		var score_line: String = (
-			"%sScore: PLAYER %d - %d AI | Rally: %d (Max %d) | Peak: %.0f km/h / %.0f rev/s | Sweet: %.0f%% | %s" % [
+			"%sScore %d-%d | Rally %d (Max %d) | Peak %.0f km/h / %.0f rps | Sweet %.0f%% | %s" % [
 				set_tag,
 				_rally_state.player_score,
 				_rally_state.opponent_score,
@@ -1622,7 +1649,7 @@ func _update_hud() -> void:
 				_rally_state.last_point_reason if not _rally_state.last_point_reason.is_empty() else RallyState.Phase.keys()[_rally_state.phase],
 			]
 			if _court_mode == CourtMode.AI_MATCH
-			else "Drill [X]: %s | Streak: %d (Best %d, %s) | Peak: %.0f km/h / %.0f rev/s | Sweet: %.0f%%" % [
+			else "Drill [X]: %s | Streak %d (Best %d, %s) | Peak %.0f km/h / %.0f rps | Sweet %.0f%%" % [
 				_last_preset_name,
 				_drill_manager.streak,
 				_drill_manager.best_streak,
@@ -1632,37 +1659,33 @@ func _update_hud() -> void:
 				_rally_stats.sweet_spot_percent(),
 			]
 		)
-		var serve_names: Array[String] = ["Pendulum Sidespin", "Short Backspin", "Fast Long Topspin"]
+		var serve_names: Array[String] = ["Pendulum", "Short Backspin", "Fast Long"]
 		var diff_names: Array[String] = ["Rookie", "Club", "Pro"]
-		var audio_label: String = "MUTED" if (_sfx != null and _sfx.is_muted()) else "ON"
-		var replay_tag: String = " | INSTANT REPLAY 0.35x (%.1f/%.1fs) [K to exit]" % [_replay_time, _replay_buffer.duration_sec()] if _replay_active else ""
+		var audio_label: String = "MUTE" if (_sfx != null and _sfx.is_muted()) else "ON"
+		var replay_tag: String = " | REPLAY 0.35x (%.1f/%.1fs) [K]" % [_replay_time, _replay_buffer.duration_sec()] if _replay_active else ""
 		var spin_read: String = ""
 		if not _hardcore_enabled and _ball_state.is_live:
 			var t_spin: float = TableSpec.topspin_along_travel(_ball_state.spin, _active_shot_dir_z)
 			var s_spin: float = TableSpec.sidespin_right_rate(_ball_state.spin)
-			spin_read = " | Ball Spin: %s %+.0f / Side %+.0f" % ["TOP" if t_spin >= 0.0 else "BACK", t_spin, s_spin]
+			spin_read = " | Spin %s %+.0f / Side %+.0f" % ["TOP" if t_spin >= 0.0 else "BACK", t_spin, s_spin]
 		_hud_label.text = "\n".join([
-			"Table Tennis Court | Mode [M]: %s | Camera [C]: %s | Audio [U]: %s | Help [F1]%s%s" % [mode_names[_court_mode], cam_names[_camera_index], audio_label, spin_read, replay_tag],
+			"Mode [M]: %s | Cam [C]: %s | Sfx [U]: %s | Controls [F1]%s%s" % [mode_names[_court_mode], cam_names[_camera_index], audio_label, spin_read, replay_tag],
 			score_line,
-			"Player: %s | Bal %.0f%% | Stam %.0f%% | Split: %s | Rubber [P]: %s | Focus [Space]: %.0f%%" % [
+			"Player: %s | Bal %.0f%% | Stam %.0f%% | Rubber [P]: %s | Focus [Space]: %.0f%%" % [
 				tier_name,
 				_player_fw.balance * 100.0,
 				_player_fw.stamina * 100.0,
-				"BURST" if _player_fw.split_step_timer > 0.0 else "ready",
 				_active_rubber().display_name,
 				_rally_state.focus_meter * 100.0,
 			],
-			"AI [%s - T | %s - Y]: %s (Bal %.0f%%) | Serve [V]: %s | Demo [N]: %s | Replay [K] | Event: %s" % [
+			"AI [%s-T | %s-Y]: %s | Serve [V]: %s | Demo [N]: %s | Replay [K] | %s" % [
 				diff_names[_ai_difficulty_index],
-				_active_ai_rubber().display_name,
+				_active_ai_rubber().display_name.split(" ")[0],
 				ai_tier,
-				_opp_fw.balance * 100.0,
 				serve_names[_serve_style_index],
-				"AIvAI" if _ai_demo_mode else "off",
+				"ON" if _ai_demo_mode else "off",
 				_last_player_shot_label,
 			],
-			"Move: [WASD] Step  [Double-Tap] Sidestep  [Shift] Dive  [Alt] Split-Step  [Mouse] Aim & Swipe",
-			"Strike: [LMB] Drive (Swipe Down=Chop)  [RMB] Sidespin  [Q] Push  [F] Chop  [E] Smash  [H] Hardcore",
 		])
 		return
 
@@ -1690,44 +1713,33 @@ func _update_hud() -> void:
 
 	var replay_banner: String = " | REPLAY 0.35x [K]" if _replay_active else ""
 	_hud_label.text = "\n".join([
-		"Table Tennis Spin Visualizer | Mode [M]: %s | Rubber [P]: %s%s" % [mode_names[_court_mode], _active_rubber().display_name, replay_banner],
-		"Shot: %s | Quality: %s | Smash: %s | Zero-Spin Ref [L]: %s" % [
+		"Mode [M]: %s | Rubber [P]: %s | Zero-Spin [L]: %s | Controls [F1]%s" % [mode_names[_court_mode], _active_rubber().display_name, "ON" if _show_zero_spin_ref else "off", replay_banner],
+		"Shot [1-9]: %s | Quality: %s | Launch: %.1f m/s (%.0f km/h) | Spin: %.0f rad/s (%.0f rps)" % [
 			_last_preset_name,
 			TableSpec.ShotQuality.keys()[_last_result.quality],
-			"YES" if _last_result.is_smash else "no",
-			"ON" if _show_zero_spin_ref else "OFF",
-		],
-		"Launch: %.2f m/s (%.0f km/h) | Spin: %.0f rad/s (%.0f rev/s) | Kick (fwd=%+.2f, side=%+.2f m/s) | Bounce: %s" % [
 			speed_ms,
 			speed_ms * 3.6,
 			spin_rads,
 			spin_rads / TAU,
+		],
+		"Bounce Kick (fwd=%+.2f, side=%+.2f m/s) | Bounce: %s | Focus [Space]: %s | Cam [C]: %s" % [
 			_last_result.post_bounce_forward_kick,
 			_last_result.post_bounce_lateral_kick,
 			bounce_text,
+			"0.45x" if _focus_enabled else "off",
+			cam_names[_camera_index],
 		],
-		"Action [ [ / ] ]: %s (%d/%d) | Hand [B]: %s | Spin Input: (top=%+.2f, side=%+.2f)" % [
+		"Rig [ [ / ] ]: %s (%d/%d) | %s [B] | Tilt [%s]: (%+.0f,%+.0f,%+.0f) deg | Hardcore [H]: %s" % [
 			String(current_action),
 			display_action_idx + 1,
 			RacketTiltSolver.EXPECTED_ACTIONS.size(),
-			"Backhand" if _is_backhand_preview else "Forehand",
-			_manual_topspin,
-			_manual_sidespin,
-		],
-		"RacketTilt [%s] (x, y, z): (%+.1f, %+.1f, %+.1f) deg | Camera [C]: %s | Focus [Space]: %s" % [
+			"BH" if _is_backhand_preview else "FH",
 			tilt_mode_label,
 			tilt_deg.x,
 			tilt_deg.y,
 			tilt_deg.z,
-			cam_names[_camera_index],
-			"ON (0.45x)" if _focus_enabled else "OFF",
+			"ON" if _hardcore_enabled else "off",
 		],
-		"Hardcore [H]: %s | Ghost Trail [G]: %s | Rig Inspector: [ [ / ] ] Actions  [Arrows / 0] Spin Tilt  [B] Hand" % [
-			"ON (no aura)" if _hardcore_enabled else "OFF",
-			"ON" if _keep_ghost_trail else "OFF",
-		],
-		"Shots: [1] Power Drive  [2] Chop  [3] R-Hook Kick  [4] L-Hook Kick  [5] Slow Spinny Loop",
-		"       [6] Ghost Push  [7] Long Push  [8] Kill Smash  [9] Off-Balance Pop-Up  [R] Replay",
 	])
 
 

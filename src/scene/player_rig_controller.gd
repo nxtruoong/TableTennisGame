@@ -11,7 +11,10 @@ var _animation_player: AnimationPlayer = null
 var _player_body: MeshInstance3D = null
 var _joola_racket: MeshInstance3D = null
 var _tilt_modifier: RacketTiltModifier = null
+var _body_opaque_material: StandardMaterial3D = null
 var _body_silhouette_material: StandardMaterial3D = null
+var _body_tint: Color = Color.WHITE
+var _silhouette_alpha: float = 1.0
 var _current_action: StringName = &"idle_ready"
 var _hold_loop_override: bool = false
 var _stroke_lock_timer: float = 0.0
@@ -54,9 +57,12 @@ func _prepare_silhouette_material() -> void:
 	if _player_body.mesh != null and _player_body.mesh.get_surface_count() > 0:
 		source_mat = _player_body.mesh.surface_get_material(0)
 	if source_mat is StandardMaterial3D:
+		_body_opaque_material = (source_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
 		_body_silhouette_material = (source_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
 	else:
+		_body_opaque_material = StandardMaterial3D.new()
 		_body_silhouette_material = StandardMaterial3D.new()
+	_body_opaque_material.roughness = 0.52
 	_body_silhouette_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_body_silhouette_material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
 
@@ -186,17 +192,34 @@ func set_speed_scale(playback_scale: float) -> void:
 		_animation_player.speed_scale = maxf(playback_scale, 0.0)
 
 
+func set_body_tint(tint: Color) -> void:
+	_ensure_initialized()
+	_body_tint = tint
+	_apply_body_material()
+
+
 func set_body_silhouette_alpha(alpha: float) -> void:
 	_ensure_initialized()
+	_silhouette_alpha = clampf(alpha, 0.0, 1.0)
+	_apply_body_material()
+
+
+func _apply_body_material() -> void:
 	if _player_body == null:
 		return
-	var clamped: float = clampf(alpha, 0.0, 1.0)
-	if clamped >= 0.99:
-		_player_body.material_override = null
-		return
-	if _body_silhouette_material == null:
+	if _body_silhouette_material == null or _body_opaque_material == null:
 		_prepare_silhouette_material()
-	_body_silhouette_material.albedo_color = Color(0.72, 0.82, 0.96, clamped)
+	if _silhouette_alpha >= 0.99:
+		if _body_tint.is_equal_approx(Color.WHITE):
+			_player_body.material_override = null
+		else:
+			_body_opaque_material.albedo_color = _body_tint
+			_player_body.material_override = _body_opaque_material
+		return
+	var sil_col: Color = Color(0.72, 0.82, 0.96, _silhouette_alpha)
+	if not _body_tint.is_equal_approx(Color.WHITE):
+		sil_col = Color(_body_tint.r * 1.15, _body_tint.g * 1.15, _body_tint.b * 1.15, _silhouette_alpha)
+	_body_silhouette_material.albedo_color = sil_col
 	_player_body.material_override = _body_silhouette_material
 
 

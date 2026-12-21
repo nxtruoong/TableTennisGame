@@ -234,6 +234,7 @@ static func simulate_until_first_bounce(
 	var max_steps: int = int(ceilf(max_time / maxf(dt, 1e-6)))
 	for _i: int in range(max_steps):
 		var prev_pos: Vector3 = cur.position
+		var prev_vel: Vector3 = cur.velocity
 		var res: StepResult = step(cur, dt)
 		cur = res.state
 		var next_elapsed: float = elapsed + dt
@@ -285,6 +286,7 @@ static func simulate_until_first_bounce(
 					"crossed_net": crossed_net,
 					"net_clearance": net_clearance,
 					"apex_y": apex_y,
+					"pre_bounce_velocity": prev_vel,
 					"final_state": cur,
 					"events": all_events,
 				}
@@ -304,6 +306,7 @@ static func simulate_until_first_bounce(
 					"crossed_net": crossed_net,
 					"net_clearance": net_clearance,
 					"apex_y": apex_y,
+					"pre_bounce_velocity": prev_vel,
 					"final_state": cur,
 					"events": all_events,
 				}
@@ -324,6 +327,7 @@ static func simulate_until_first_bounce(
 		"crossed_net": crossed_net,
 		"net_clearance": net_clearance,
 		"apex_y": apex_y,
+		"pre_bounce_velocity": cur.velocity,
 		"final_state": cur,
 		"events": all_events,
 	}

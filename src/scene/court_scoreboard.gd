@@ -38,9 +38,9 @@ func _ensure_built() -> void:
 
 	var board: MeshInstance3D = MeshInstance3D.new()
 	var board_mesh: BoxMesh = BoxMesh.new()
-	board_mesh.size = Vector3(0.84, 0.44, 0.06)
+	board_mesh.size = Vector3(1.04, 0.48, 0.06)
 	board.mesh = board_mesh
-	board.position = Vector3(0.0, 0.94, 0.0)
+	board.position = Vector3(0.0, 0.96, 0.0)
 	board.material_override = board_mat
 	add_child(board)
 
@@ -50,33 +50,33 @@ func _ensure_built() -> void:
 	trim_mat.emission = Color("#2C8CFF") * 0.6
 	var trim: MeshInstance3D = MeshInstance3D.new()
 	var trim_mesh: BoxMesh = BoxMesh.new()
-	trim_mesh.size = Vector3(0.86, 0.025, 0.07)
+	trim_mesh.size = Vector3(1.06, 0.025, 0.07)
 	trim.mesh = trim_mesh
-	trim.position = Vector3(0.0, 1.16, 0.0)
+	trim.position = Vector3(0.0, 1.20, 0.0)
 	trim.material_override = trim_mat
 	add_child(trim)
 
 	_header_label = Label3D.new()
-	_header_label.text = "PLAYER   VS   AI"
-	_header_label.font_size = 24
-	_header_label.pixel_size = 0.0022
+	_header_label.text = "PLAYER  VS  AI"
+	_header_label.font_size = 22
+	_header_label.pixel_size = 0.0020
 	_header_label.modulate = Color("#B8C9E8")
-	_header_label.position = Vector3(0.0, 1.08, 0.036)
+	_header_label.position = Vector3(0.0, 1.12, 0.036)
 	_header_label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 	add_child(_header_label)
 
 	_score_label = Label3D.new()
 	_score_label.text = "0  -  0"
-	_score_label.font_size = 54
-	_score_label.pixel_size = 0.0026
+	_score_label.font_size = 44
+	_score_label.pixel_size = 0.0024
 	_score_label.modulate = Color("#FFFFFF")
-	_score_label.position = Vector3(0.0, 0.94, 0.036)
+	_score_label.position = Vector3(0.0, 0.96, 0.036)
 	add_child(_score_label)
 
 	_status_label = Label3D.new()
 	_status_label.text = "SHOWCASE"
-	_status_label.font_size = 22
-	_status_label.pixel_size = 0.0020
+	_status_label.font_size = 20
+	_status_label.pixel_size = 0.0019
 	_status_label.modulate = Color("#FFD54F")
 	_status_label.position = Vector3(0.0, 0.80, 0.036)
 	add_child(_status_label)
@@ -91,18 +91,18 @@ func _ensure_built() -> void:
 	_dot_off_mat.albedo_color = Color("#2B3240")
 
 	var dot_mesh: SphereMesh = SphereMesh.new()
-	dot_mesh.radius = 0.022
-	dot_mesh.height = 0.044
+	dot_mesh.radius = 0.020
+	dot_mesh.height = 0.040
 
 	_serve_dot_player = MeshInstance3D.new()
 	_serve_dot_player.mesh = dot_mesh
-	_serve_dot_player.position = Vector3(-0.30, 0.95, 0.036)
+	_serve_dot_player.position = Vector3(-0.43, 0.96, 0.036)
 	_serve_dot_player.material_override = _dot_on_mat
 	add_child(_serve_dot_player)
 
 	_serve_dot_ai = MeshInstance3D.new()
 	_serve_dot_ai.mesh = dot_mesh
-	_serve_dot_ai.position = Vector3(0.30, 0.95, 0.036)
+	_serve_dot_ai.position = Vector3(0.43, 0.96, 0.036)
 	_serve_dot_ai.material_override = _dot_off_mat
 	add_child(_serve_dot_ai)
 
@@ -117,9 +117,10 @@ func sync_match(rally: RallyState, ai_style_name: String, mode_label: String, is
 		_serve_dot_ai.material_override = _dot_off_mat
 		return
 
-	_header_label.text = "PLAYER  vs  %s" % ai_style_name.to_upper()
+	var short_ai: String = ai_style_name.split(" ")[0].to_upper()
+	_header_label.text = "PLAYER  vs  %s" % short_ai
 	if rally.games_to_win > 1:
-		_score_label.text = "(%d) %d - %d (%d)" % [rally.player_games, rally.player_score, rally.opponent_score, rally.opponent_games]
+		_score_label.text = "[%d] %d - %d [%d]" % [rally.player_games, rally.player_score, rally.opponent_score, rally.opponent_games]
 	else:
 		_score_label.text = "%d  -  %d" % [rally.player_score, rally.opponent_score]
 	_serve_dot_player.material_override = _dot_on_mat if rally.server == TableSpec.CourtSide.PLAYER else _dot_off_mat

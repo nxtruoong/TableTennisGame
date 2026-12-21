@@ -50,7 +50,7 @@ const TILTED_SWEET_SPOT_RADIUS: float = 0.40
 const COURT_MAX_X: float = 1.95
 const COURT_MAX_Z: float = 3.25
 const TABLE_KEEP_OUT_X: float = TableSpec.HALF_WIDTH + 0.24
-const TABLE_KEEP_OUT_Z: float = TableSpec.HALF_LENGTH + 0.16
+const TABLE_KEEP_OUT_Z: float = TableSpec.HALF_LENGTH + 0.30
 const SIDELINE_FRONT_Z: float = 0.45
 
 
@@ -58,10 +58,10 @@ static func create_default(court_side: TableSpec.CourtSide) -> PlayerFootworkSta
 	var s: PlayerFootworkState = PlayerFootworkState.new()
 	s.side = court_side
 	if court_side == TableSpec.CourtSide.PLAYER:
-		s.position_xz = Vector2(0.18, 1.72)
+		s.position_xz = Vector2(0.18, 1.84)
 		s.facing_yaw_rad = 0.0
 	else:
-		s.position_xz = Vector2(-0.18, -1.72)
+		s.position_xz = Vector2(-0.18, -1.84)
 		s.facing_yaw_rad = PI
 	return s
 

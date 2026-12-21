@@ -186,9 +186,10 @@ static func solve(request: ShotRequest) -> ShotResult:
 	var post_state: BallState = sample["final_state"] as BallState
 	result.post_bounce_velocity = post_state.velocity
 	if sample["bounced_on_table"]:
+		var pre_v: Vector3 = sample["pre_bounce_velocity"]
 		var flat_ref_state: BallState = BallState.new()
-		flat_ref_state.position = Vector3(post_state.position.x, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.015, post_state.position.z)
-		flat_ref_state.velocity = Vector3(final_vel.x, -maxf(absf(post_state.velocity.y) / TableSpec.TABLE_RESTITUTION, 1.0), final_vel.z)
+		flat_ref_state.position = Vector3(post_state.position.x, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.010, post_state.position.z)
+		flat_ref_state.velocity = Vector3(pre_v.x, minf(pre_v.y, -0.5), pre_v.z)
 		flat_ref_state.spin = Vector3.ZERO
 		var flat_bounce: Dictionary = BallPhysics.simulate_until_first_bounce(flat_ref_state, 0.2, TableSpec.FIXED_DT)
 		var flat_post: Vector3 = (flat_bounce["final_state"] as BallState).velocity
