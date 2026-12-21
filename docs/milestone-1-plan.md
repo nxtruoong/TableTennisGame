@@ -8,6 +8,7 @@
   - [ADR-0001: Hybrid Deterministic Ball Physics](./adr/0001-hybrid-deterministic-ball-physics.md)
   - [ADR-0002: Two-Phase KB+M Stroke & Footwork Controls](./adr/0002-two-phase-kbm-stroke-controls.md)
   - [ADR-0003: Godot 4 (GDScript) & Blender Stack](./adr/0003-godot4-gdscript-and-blender-stack.md)
+  - [ADR-0004: Milestone 1 Simulation & Input Defaults](./adr/0004-milestone-1-simulation-and-input-defaults.md)
 - Research: [Initial Research](./research/initial-research.md)
 
 ## Deliverables
