@@ -1,0 +1,430 @@
+class_name BallPhysics
+extends RefCounted
+
+const _BALL_AREA: float = PI * TableSpec.BALL_RADIUS * TableSpec.BALL_RADIUS
+const _DRAG_FACTOR: float = (0.5 * TableSpec.AIR_DENSITY * TableSpec.DRAG_COEFF * _BALL_AREA) / TableSpec.BALL_MASS
+const _MAGNUS_FACTOR: float = TableSpec.MAGNUS_COEFF / TableSpec.BALL_MASS
+const _BALL_INERTIA: float = (2.0 / 3.0) * TableSpec.BALL_MASS * TableSpec.BALL_RADIUS * TableSpec.BALL_RADIUS
+const _HOLLOW_SPHERE_TANGENTIAL_MASS: float = (
+	TableSpec.BALL_MASS / (1.0 + (TableSpec.BALL_MASS * TableSpec.BALL_RADIUS * TableSpec.BALL_RADIUS) / _BALL_INERTIA)
+)
+const _TABLE_PLANE_Y: float = TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS
+const _FLOOR_PLANE_Y: float = TableSpec.BALL_RADIUS
+const _NET_CORD_TOP_Y: float = TableSpec.NET_TOP_Y + TableSpec.BALL_RADIUS
+const _NET_CORD_CENTER_Y: float = TableSpec.NET_TOP_Y - TableSpec.NET_CORD_RADIUS
+const _NET_CORD_BOTTOM_Y: float = TableSpec.NET_TOP_Y - 2.0 * TableSpec.NET_CORD_RADIUS
+const _MAX_SUB_COLLISIONS: int = 4
+const _FLOOR_FRICTION: float = 0.25
+const _FLOOR_REST_HEIGHT_EPS: float = 0.0005
+const _FLOOR_REST_VERTICAL_SPEED_EPS: float = 0.05
+const _FLOOR_ROLL_DAMP_RATE: float = 2.5
+const _SPIN_BITE_GAIN: float = 0.65
+const _SPIN_BITE_REF_SPEED: float = 8.0
+const _SPIN_BITE_MAX_RATIO: float = 1.5
+const _TORSIONAL_SPIN_DAMP: float = 0.08
+const _POS_EPS: float = 0.00005
+
+
+static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult:
+	var next_state: BallState = state.duplicate_state()
+	var events: Array[CollisionEvent] = []
+	if dt <= 0.0:
+		return StepResult.new(next_state, events)
+
+	var rem_dt: float = dt
+	var elapsed_frac: float = 0.0
+
+	for _iter: int in range(_MAX_SUB_COLLISIONS):
+		if rem_dt <= 1e-7:
+			break
+
+		var p0: Vector3 = next_state.position
+		var v0: Vector3 = next_state.velocity
+		var w0: Vector3 = next_state.spin
+
+		if _is_resting_on_floor(next_state):
+			_step_floor_roll(next_state, rem_dt)
+			break
+
+		var integrated: Array[Vector3] = _integrate_rk4(p0, v0, w0, rem_dt)
+		var p1: Vector3 = integrated[0]
+		var v1: Vector3 = integrated[1]
+		var w1: Vector3 = integrated[2]
+
+		var best_t: float = 2.0
+		var best_kind: TableSpec.ContactType = TableSpec.ContactType.NONE
+		var best_pos: Vector3 = Vector3.ZERO
+
+		var net_hit: Dictionary = _detect_net_hit(p0, p1)
+		if net_hit["hit"]:
+			var t_net: float = net_hit["t"]
+			if t_net < best_t:
+				best_t = t_net
+				best_kind = net_hit["kind"]
+				best_pos = net_hit["pos"]
+
+		if p0.y >= _TABLE_PLANE_Y - 1e-6 and p1.y <= _TABLE_PLANE_Y and p1.y < p0.y:
+			var t_table: float = clampf((p0.y - _TABLE_PLANE_Y) / (p0.y - p1.y), 0.0, 1.0)
+			var table_pos: Vector3 = p0.lerp(p1, t_table)
+			table_pos.y = _TABLE_PLANE_Y
+			var in_table: bool = TableSpec.is_within_table_xz(table_pos.x, table_pos.z)
+			var on_edge: bool = TableSpec.is_on_table_edge(table_pos.x, table_pos.z)
+			if (in_table or on_edge) and t_table < best_t:
+				best_t = t_table
+				best_kind = TableSpec.ContactType.TABLE_EDGE if on_edge else TableSpec.ContactType.TABLE_SURFACE
+				best_pos = table_pos
+
+		if p0.y >= _FLOOR_PLANE_Y - 1e-6 and p1.y <= _FLOOR_PLANE_Y and p1.y < p0.y:
+			var t_floor: float = clampf((p0.y - _FLOOR_PLANE_Y) / (p0.y - p1.y), 0.0, 1.0)
+			if t_floor < best_t:
+				best_t = t_floor
+				best_kind = TableSpec.ContactType.FLOOR
+				best_pos = p0.lerp(p1, t_floor)
+				best_pos.y = _FLOOR_PLANE_Y
+
+		if best_kind == TableSpec.ContactType.NONE:
+			next_state.position = p1
+			next_state.velocity = v1
+			next_state.spin = w1
+			break
+
+		var hit_v: Vector3 = v0.lerp(v1, best_t)
+		var hit_w: Vector3 = w0.lerp(w1, best_t)
+		var event_frac: float = elapsed_frac + best_t * (rem_dt / dt)
+
+		match best_kind:
+			TableSpec.ContactType.NET_MESH:
+				var approach_sign: float = 1.0 if p0.z > 0.0 else -1.0
+				var net_side: TableSpec.Side = TableSpec.side_for_z(p0.z)
+				next_state.touched_net = true
+				next_state.position = Vector3(best_pos.x, best_pos.y, approach_sign * 0.002)
+				next_state.velocity = Vector3(
+					hit_v.x * 0.45,
+					minf(hit_v.y * 0.35, 0.2),
+					-hit_v.z * TableSpec.NET_MESH_DAMPING
+				)
+				next_state.spin = hit_w * 0.4
+				events.append(CollisionEvent.new(best_kind, net_side, best_pos, event_frac))
+
+			TableSpec.ContactType.NET_CORD:
+				var approach_sign: float = 1.0 if p0.z > 0.0 else -1.0
+				var net_side: TableSpec.Side = TableSpec.side_for_z(p0.z)
+				next_state.touched_net = true
+				if best_pos.y >= _NET_CORD_CENTER_Y:
+					var graze_span: float = maxf(_NET_CORD_TOP_Y - _NET_CORD_CENTER_Y, 0.001)
+					var graze: float = clampf((best_pos.y - _NET_CORD_CENTER_Y) / graze_span, 0.0, 1.0)
+					next_state.position = Vector3(
+						best_pos.x,
+						maxf(best_pos.y, TableSpec.NET_TOP_Y + TableSpec.BALL_RADIUS * 0.5),
+						-approach_sign * 0.002
+					)
+					var upward_kick: float = TableSpec.NET_CORD_RESTITUTION * absf(hit_v.z) * lerpf(0.28, 0.12, graze)
+					next_state.velocity = Vector3(
+						hit_v.x * 0.75,
+						maxf(hit_v.y * 0.5, 0.0) + upward_kick,
+						hit_v.z * lerpf(0.38, 0.72, graze)
+					)
+					next_state.spin = hit_w * 0.65
+				else:
+					next_state.position = Vector3(best_pos.x, best_pos.y, approach_sign * 0.002)
+					next_state.velocity = Vector3(
+						hit_v.x * 0.65,
+						absf(hit_v.y) * 0.4 + 0.6,
+						-hit_v.z * TableSpec.NET_CORD_RESTITUTION
+					)
+					next_state.spin = hit_w * 0.55
+				events.append(CollisionEvent.new(best_kind, net_side, best_pos, event_frac))
+
+			TableSpec.ContactType.TABLE_SURFACE, TableSpec.ContactType.TABLE_EDGE:
+				var hit_side: TableSpec.Side = TableSpec.side_for_z(best_pos.z)
+				if hit_side == TableSpec.Side.NONE:
+					hit_side = TableSpec.side_for_z(p0.z)
+				if hit_side == TableSpec.Side.PLAYER:
+					next_state.bounces_player_side += 1
+				elif hit_side == TableSpec.Side.OPPONENT:
+					next_state.bounces_opponent_side += 1
+
+				var normal: Vector3 = Vector3.UP
+				var restitution: float = TableSpec.TABLE_RESTITUTION
+				if best_kind == TableSpec.ContactType.TABLE_EDGE:
+					normal = _edge_normal(best_pos)
+					restitution = TableSpec.TABLE_RESTITUTION * 0.80
+
+				var bounce: Array[Vector3] = _apply_surface_bounce(hit_v, hit_w, normal, restitution, TableSpec.TABLE_FRICTION)
+				next_state.position = best_pos + normal * _POS_EPS
+				next_state.velocity = bounce[0]
+				next_state.spin = bounce[1]
+				events.append(CollisionEvent.new(best_kind, hit_side, best_pos, event_frac))
+
+			TableSpec.ContactType.FLOOR:
+				var floor_side: TableSpec.Side = TableSpec.side_for_z(best_pos.z)
+				next_state.is_live = false
+				if absf(hit_v.y) < 0.08:
+					next_state.position = best_pos
+					next_state.velocity = Vector3(hit_v.x * 0.85, 0.0, hit_v.z * 0.85)
+					next_state.spin = hit_w * 0.85
+				else:
+					var floor_bounce: Array[Vector3] = _apply_surface_bounce(hit_v, hit_w, Vector3.UP, TableSpec.FLOOR_RESTITUTION, _FLOOR_FRICTION)
+					next_state.position = best_pos + Vector3.UP * _POS_EPS
+					next_state.velocity = floor_bounce[0]
+					next_state.spin = floor_bounce[1]
+				events.append(CollisionEvent.new(best_kind, floor_side, best_pos, event_frac))
+
+		rem_dt = maxf(0.0, rem_dt * (1.0 - best_t))
+		elapsed_frac = event_frac
+
+	return StepResult.new(next_state, events)
+
+
+static func simulate_until_first_bounce(
+	initial_state: BallState,
+	max_time: float = 2.5,
+	dt: float = TableSpec.FIXED_DT
+) -> Dictionary:
+	var cur: BallState = initial_state.duplicate_state()
+	var all_events: Array[CollisionEvent] = []
+	var elapsed: float = 0.0
+	var apex_y: float = cur.position.y
+	var crossed_net: bool = false
+	var net_clearance: float = -INF
+	var hit_net: bool = false
+	var net_contact_type: TableSpec.ContactType = TableSpec.ContactType.NONE
+	var bounced_on_table: bool = false
+	var bounced_side: TableSpec.Side = TableSpec.Side.NONE
+	var landing_position: Vector3 = cur.position
+	var crossed_table_plane: bool = false
+	var table_plane_xz: Vector2 = Vector2(cur.position.x, cur.position.z)
+	var table_plane_time: float = 0.0
+
+	var max_steps: int = int(ceilf(max_time / maxf(dt, 1e-6)))
+	for _i: int in range(max_steps):
+		var prev_pos: Vector3 = cur.position
+		var res: StepResult = step(cur, dt)
+		cur = res.state
+		var next_elapsed: float = elapsed + dt
+		if cur.position.y > apex_y:
+			apex_y = cur.position.y
+
+		for ev: CollisionEvent in res.events:
+			all_events.append(ev)
+			if ev.contact_type == TableSpec.ContactType.NET_CORD or ev.contact_type == TableSpec.ContactType.NET_MESH:
+				hit_net = true
+				net_contact_type = ev.contact_type
+				if not crossed_net:
+					net_clearance = ev.position.y - _NET_CORD_TOP_Y
+
+		if not crossed_net and ((prev_pos.z > 0.0 and cur.position.z <= 0.0) or (prev_pos.z < 0.0 and cur.position.z >= 0.0)):
+			var frac_z: float = prev_pos.z / (prev_pos.z - cur.position.z)
+			var y_at_net: float = lerpf(prev_pos.y, cur.position.y, frac_z)
+			crossed_net = true
+			if not hit_net:
+				net_clearance = y_at_net - _NET_CORD_TOP_Y
+
+		if not crossed_table_plane and prev_pos.y >= _TABLE_PLANE_Y and cur.position.y <= _TABLE_PLANE_Y and cur.position.y < prev_pos.y:
+			var frac_y: float = clampf((prev_pos.y - _TABLE_PLANE_Y) / (prev_pos.y - cur.position.y), 0.0, 1.0)
+			var cross_pos: Vector3 = prev_pos.lerp(cur.position, frac_y)
+			crossed_table_plane = true
+			table_plane_xz = Vector2(cross_pos.x, cross_pos.z)
+			table_plane_time = elapsed + frac_y * dt
+
+		for ev: CollisionEvent in res.events:
+			if ev.contact_type == TableSpec.ContactType.TABLE_SURFACE or ev.contact_type == TableSpec.ContactType.TABLE_EDGE:
+				bounced_on_table = true
+				bounced_side = ev.side
+				landing_position = ev.position
+				if not crossed_table_plane:
+					crossed_table_plane = true
+					table_plane_xz = Vector2(ev.position.x, ev.position.z)
+					table_plane_time = elapsed + ev.time_fraction * dt
+				return {
+					"bounced_on_table": bounced_on_table,
+					"bounced_side": bounced_side,
+					"landing_position": landing_position,
+					"landing_xz": Vector2(landing_position.x, landing_position.z),
+					"crossed_table_plane": crossed_table_plane,
+					"table_plane_xz": table_plane_xz,
+					"table_plane_time": table_plane_time,
+					"flight_time": elapsed + ev.time_fraction * dt,
+					"hit_net": hit_net,
+					"net_contact_type": net_contact_type,
+					"crossed_net": crossed_net,
+					"net_clearance": net_clearance,
+					"apex_y": apex_y,
+					"final_state": cur,
+					"events": all_events,
+				}
+			if ev.contact_type == TableSpec.ContactType.FLOOR:
+				landing_position = ev.position
+				return {
+					"bounced_on_table": false,
+					"bounced_side": TableSpec.Side.NONE,
+					"landing_position": landing_position,
+					"landing_xz": Vector2(landing_position.x, landing_position.z),
+					"crossed_table_plane": crossed_table_plane,
+					"table_plane_xz": table_plane_xz,
+					"table_plane_time": table_plane_time,
+					"flight_time": elapsed + ev.time_fraction * dt,
+					"hit_net": hit_net,
+					"net_contact_type": net_contact_type,
+					"crossed_net": crossed_net,
+					"net_clearance": net_clearance,
+					"apex_y": apex_y,
+					"final_state": cur,
+					"events": all_events,
+				}
+
+		elapsed = next_elapsed
+
+	return {
+		"bounced_on_table": false,
+		"bounced_side": TableSpec.Side.NONE,
+		"landing_position": cur.position,
+		"landing_xz": Vector2(cur.position.x, cur.position.z),
+		"crossed_table_plane": crossed_table_plane,
+		"table_plane_xz": table_plane_xz,
+		"table_plane_time": table_plane_time,
+		"flight_time": elapsed,
+		"hit_net": hit_net,
+		"net_contact_type": net_contact_type,
+		"crossed_net": crossed_net,
+		"net_clearance": net_clearance,
+		"apex_y": apex_y,
+		"final_state": cur,
+		"events": all_events,
+	}
+
+
+static func _acceleration(vel: Vector3, spin: Vector3) -> Vector3:
+	var speed: float = vel.length()
+	var drag: Vector3 = -_DRAG_FACTOR * speed * vel
+	var magnus: Vector3 = _MAGNUS_FACTOR * spin.cross(vel)
+	return Vector3(0.0, -TableSpec.GRAVITY, 0.0) + drag + magnus
+
+
+static func _integrate_rk4(p: Vector3, v: Vector3, w: Vector3, h: float) -> Array[Vector3]:
+	var half_h: float = 0.5 * h
+	var k1_p: Vector3 = v
+	var k1_v: Vector3 = _acceleration(v, w)
+	var k1_w: Vector3 = -TableSpec.SPIN_DECAY_RATE * w
+
+	var v2: Vector3 = v + half_h * k1_v
+	var w2: Vector3 = w + half_h * k1_w
+	var k2_p: Vector3 = v2
+	var k2_v: Vector3 = _acceleration(v2, w2)
+	var k2_w: Vector3 = -TableSpec.SPIN_DECAY_RATE * w2
+
+	var v3: Vector3 = v + half_h * k2_v
+	var w3: Vector3 = w + half_h * k2_w
+	var k3_p: Vector3 = v3
+	var k3_v: Vector3 = _acceleration(v3, w3)
+	var k3_w: Vector3 = -TableSpec.SPIN_DECAY_RATE * w3
+
+	var v4: Vector3 = v + h * k3_v
+	var w4: Vector3 = w + h * k3_w
+	var k4_p: Vector3 = v4
+	var k4_v: Vector3 = _acceleration(v4, w4)
+	var k4_w: Vector3 = -TableSpec.SPIN_DECAY_RATE * w4
+
+	var sixth_h: float = h / 6.0
+	var p1: Vector3 = p + sixth_h * (k1_p + 2.0 * k2_p + 2.0 * k3_p + k4_p)
+	var v1: Vector3 = v + sixth_h * (k1_v + 2.0 * k2_v + 2.0 * k3_v + k4_v)
+	var w1: Vector3 = w + sixth_h * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w)
+	return [p1, v1, w1]
+
+
+static func _detect_net_hit(p0: Vector3, p1: Vector3) -> Dictionary:
+	var crosses: bool = (p0.z > 0.0 and p1.z <= 0.0) or (p0.z < 0.0 and p1.z >= 0.0)
+	if not crosses:
+		return {"hit": false}
+
+	var t: float = clampf(p0.z / (p0.z - p1.z), 0.0, 1.0)
+	var hit_pos: Vector3 = p0.lerp(p1, t)
+	hit_pos.z = 0.0
+	if absf(hit_pos.x) > TableSpec.NET_HALF_WIDTH + TableSpec.BALL_RADIUS:
+		return {"hit": false}
+	if hit_pos.y < TableSpec.TABLE_HEIGHT or hit_pos.y > _NET_CORD_TOP_Y:
+		return {"hit": false}
+
+	var kind: TableSpec.ContactType = (
+		TableSpec.ContactType.NET_CORD
+		if hit_pos.y >= _NET_CORD_BOTTOM_Y
+		else TableSpec.ContactType.NET_MESH
+	)
+	return {
+		"hit": true,
+		"t": t,
+		"kind": kind,
+		"pos": hit_pos,
+	}
+
+
+static func _edge_normal(hit_pos: Vector3) -> Vector3:
+	var tilt: Vector3 = Vector3.ZERO
+	var ax: float = absf(hit_pos.x)
+	var az: float = absf(hit_pos.z)
+	var x_thresh: float = TableSpec.HALF_WIDTH - TableSpec.EDGE_BAND
+	var z_thresh: float = TableSpec.HALF_LENGTH - TableSpec.EDGE_BAND
+	if ax >= x_thresh:
+		var ratio_x: float = clampf((ax - x_thresh) / (TableSpec.EDGE_BAND + TableSpec.BALL_RADIUS), 0.0, 1.0)
+		tilt.x = signf(hit_pos.x) * (0.18 + 0.25 * ratio_x)
+	if az >= z_thresh:
+		var ratio_z: float = clampf((az - z_thresh) / (TableSpec.EDGE_BAND + TableSpec.BALL_RADIUS), 0.0, 1.0)
+		tilt.z = signf(hit_pos.z) * (0.18 + 0.25 * ratio_z)
+	return (Vector3.UP + tilt).normalized()
+
+
+static func _apply_surface_bounce(
+	vel: Vector3,
+	spin: Vector3,
+	normal: Vector3,
+	restitution: float,
+	friction: float
+) -> Array[Vector3]:
+	var v_n: float = vel.dot(normal)
+	if v_n >= 0.0:
+		return [vel, spin]
+
+	var j_n: float = TableSpec.BALL_MASS * (1.0 + restitution) * (-v_n)
+	var r: Vector3 = -normal * TableSpec.BALL_RADIUS
+	var v_contact: Vector3 = vel + spin.cross(r)
+	var v_slip: Vector3 = v_contact - normal * v_contact.dot(normal)
+	var slip_speed: float = v_slip.length()
+
+	var j_t: Vector3 = Vector3.ZERO
+	if slip_speed > 1e-6:
+		var j_stick: float = _HOLLOW_SPHERE_TANGENTIAL_MASS * slip_speed
+		var spin_tangential: Vector3 = spin.cross(r)
+		spin_tangential -= normal * spin_tangential.dot(normal)
+		var spin_bite: float = _spin_bite_multiplier(spin_tangential.length())
+		var j_max: float = friction * j_n * spin_bite
+		j_t = -(v_slip / slip_speed) * minf(j_stick, j_max)
+
+	var v_post: Vector3 = vel + (normal * j_n + j_t) / TableSpec.BALL_MASS
+	var w_post: Vector3 = spin + r.cross(j_t) / _BALL_INERTIA
+	var w_normal: float = w_post.dot(normal)
+	w_post -= normal * (w_normal * _TORSIONAL_SPIN_DAMP)
+	return [v_post, w_post]
+
+
+static func _is_resting_on_floor(state: BallState) -> bool:
+	return (
+		not state.is_live
+		and state.position.y <= _FLOOR_PLANE_Y + _FLOOR_REST_HEIGHT_EPS
+		and absf(state.velocity.y) < _FLOOR_REST_VERTICAL_SPEED_EPS
+	)
+
+
+static func _step_floor_roll(state: BallState, dt: float) -> void:
+	state.position.y = _FLOOR_PLANE_Y
+	state.velocity.y = 0.0
+	var damp: float = maxf(0.0, 1.0 - _FLOOR_ROLL_DAMP_RATE * dt)
+	state.position.x += state.velocity.x * dt
+	state.position.z += state.velocity.z * dt
+	state.velocity.x *= damp
+	state.velocity.z *= damp
+	state.spin *= maxf(0.0, 1.0 - TableSpec.SPIN_DECAY_RATE * dt)
+
+
+static func _spin_bite_multiplier(tangential_spin_speed: float) -> float:
+	var ratio: float = clampf(tangential_spin_speed / _SPIN_BITE_REF_SPEED, 0.0, _SPIN_BITE_MAX_RATIO)
+	return 1.0 + _SPIN_BITE_GAIN * ratio

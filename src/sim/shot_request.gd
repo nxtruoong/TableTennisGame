@@ -1,0 +1,17 @@
+class_name ShotRequest
+extends RefCounted
+
+var striker: TableSpec.Side = TableSpec.Side.PLAYER
+var contact_position: Vector3 = Vector3(0.0, 0.9, 1.2)
+var incoming_velocity: Vector3 = Vector3.ZERO
+var incoming_spin: Vector3 = Vector3.ZERO
+var target_xz: Vector2 = Vector2(0.0, -0.85)
+var mode: TableSpec.ShotMode = TableSpec.ShotMode.DRIVE
+var sidespin_input: float = 0.0
+var topspin_input: float = 0.0
+var stroke_speed: float = 0.65
+var stroke_distance: float = 0.6
+var timing_error: float = 0.0
+var in_sweet_spot: bool = false
+var sidestep_tilted: bool = false
+var balance: float = 1.0
