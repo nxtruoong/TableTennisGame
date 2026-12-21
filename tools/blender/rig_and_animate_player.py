@@ -821,7 +821,7 @@ def retarget_mocap_clip(arm_obj, json_path):
 
 
 # ---------------------------------------------------------------------------
-# Baseline 23 Actions (Replaced Automatically by Any Matching .pose.json Clip)
+# Baseline 25 Actions (Replaced Automatically by Any Matching .pose.json Clip)
 # ---------------------------------------------------------------------------
 
 READY = {
@@ -1030,6 +1030,20 @@ def build_baseline_specs():
         (0, READY),
         (6, merge_cfg(READY, {"hips_offset": (-0.04, -0.06, -0.20), "hips_rot": (20.0, 14.0, 0.0), "torso_rot": (24.0, 12.0, 0.0), "foot_r": (-0.26, -0.08, 0.115), "foot_l": (0.28, 0.06, 0.115), "hand_r": (-0.28, -0.34, 0.92), "elbow_r_pole": (-0.52, 0.02, 0.88), "racket_tip_dir": (-0.70, -0.70, 0.08), "base_red_normal": (0.70, -0.70, 0.06), "racket_tilt_deg": (0.0, -40.0, 0.0)})),
         (13, merge_cfg(READY, {"hips_offset": (0.01, -0.19, -0.24), "hips_rot": (24.0, -8.0, -2.0), "torso_rot": (30.0, -8.0, -2.0), "foot_r": (-0.24, -0.26, 0.115), "foot_l": (0.28, 0.08, 0.115), "hand_r": (-0.14, -0.70, 0.80), "elbow_r_pole": (-0.46, -0.30, 0.82), "racket_tip_dir": (-0.60, -0.78, -0.10), "base_red_normal": (0.78, -0.60, 0.06), "racket_tilt_deg": (0.0, -46.0, 0.0), "hand_l": (0.34, -0.08, 0.92)})),
+        (24, READY),
+    ]))
+    specs.append(("fh_push", 24, [
+        (0, READY),
+        (6, merge_cfg(READY, {"hips_offset": (-0.08, -0.08, -0.20), "hips_rot": (20.0, 18.0, 4.0), "torso_rot": (24.0, 16.0, 3.0), "head_look": (-0.12, -0.98, -0.16), "foot_r": (-0.34, -0.18, 0.115), "foot_l": (0.28, 0.06, 0.115), "knee_r_pole": (-0.44, -0.66, 0.44), "knee_l_pole": (0.36, -0.58, 0.45), "hand_r": (-0.42, -0.32, 0.94), "elbow_r_pole": (-0.58, 0.06, 0.90), "racket_tip_dir": (-0.72, -0.68, 0.14), "base_red_normal": (0.68, -0.72, 0.08), "racket_tilt_deg": (0.0, -34.0, 0.0), "hand_l": (0.28, -0.24, 0.92), "elbow_l_pole": (0.46, 0.14, 0.90)})),
+        (13, merge_cfg(READY, {"hips_offset": (-0.06, -0.17, -0.24), "hips_rot": (24.0, 6.0, 2.0), "torso_rot": (28.0, 4.0, 2.0), "head_look": (-0.10, -0.97, -0.20), "foot_r": (-0.36, -0.24, 0.115), "foot_l": (0.28, 0.08, 0.115), "knee_r_pole": (-0.46, -0.72, 0.42), "knee_l_pole": (0.36, -0.56, 0.44), "hand_r": (-0.32, -0.62, 0.83), "elbow_r_pole": (-0.56, -0.22, 0.84), "racket_tip_dir": (-0.66, -0.74, -0.06), "base_red_normal": (0.74, -0.66, 0.08), "racket_tilt_deg": (0.0, -40.0, 0.0), "hand_l": (0.34, -0.14, 0.90), "elbow_l_pole": (0.48, 0.16, 0.90)})),
+        (17, merge_cfg(READY, {"hips_offset": (-0.04, -0.15, -0.22), "hips_rot": (22.0, 2.0, 0.0), "torso_rot": (26.0, 0.0, 0.0), "head_look": (-0.06, -0.98, -0.18), "foot_r": (-0.34, -0.20, 0.115), "foot_l": (0.28, 0.06, 0.115), "hand_r": (-0.24, -0.64, 0.80), "elbow_r_pole": (-0.50, -0.26, 0.83), "racket_tip_dir": (-0.58, -0.80, -0.12), "base_red_normal": (0.80, -0.58, 0.08), "racket_tilt_deg": (0.0, -38.0, 0.0), "hand_l": (0.32, -0.16, 0.90), "elbow_l_pole": (0.46, 0.14, 0.90)})),
+        (24, READY),
+    ]))
+    specs.append(("bh_push", 24, [
+        (0, READY),
+        (6, merge_cfg(READY, {"hips_offset": (0.05, -0.07, -0.21), "hips_rot": (20.0, -4.0, -2.0), "torso_rot": (22.0, -4.0, -2.0), "head_look": (0.08, -0.98, -0.16), "foot_l": (0.32, -0.20, 0.115), "foot_r": (-0.28, 0.04, 0.115), "knee_l_pole": (0.40, -0.72, 0.44), "knee_r_pole": (-0.36, -0.56, 0.45), "hand_r": (0.06, -0.34, 0.94), "elbow_r_pole": (-0.24, -0.24, 0.72), "racket_tip_dir": (0.76, -0.64, 0.10), "base_red_normal": (0.64, 0.76, 0.08), "racket_tilt_deg": (0.0, 34.0, 0.0), "hand_l": (0.40, -0.14, 0.90), "elbow_l_pole": (0.50, 0.16, 0.90)})),
+        (13, merge_cfg(READY, {"hips_offset": (0.06, -0.14, -0.23), "hips_rot": (22.0, -2.0, -2.0), "torso_rot": (24.0, -2.0, -2.0), "head_look": (0.10, -0.97, -0.20), "foot_l": (0.32, -0.22, 0.115), "foot_r": (-0.28, 0.06, 0.115), "knee_l_pole": (0.40, -0.74, 0.43), "knee_r_pole": (-0.36, -0.54, 0.44), "hand_r": (0.14, -0.52, 0.85), "elbow_r_pole": (-0.22, -0.30, 0.70), "racket_tip_dir": (0.68, -0.72, -0.06), "base_red_normal": (0.72, 0.68, 0.08), "racket_tilt_deg": (0.0, 40.0, 0.0), "hand_l": (0.44, -0.04, 0.90), "elbow_l_pole": (0.52, 0.18, 0.90)})),
+        (17, merge_cfg(READY, {"hips_offset": (0.05, -0.13, -0.22), "hips_rot": (20.0, 0.0, -1.0), "torso_rot": (22.0, 0.0, -1.0), "head_look": (0.08, -0.98, -0.18), "foot_l": (0.32, -0.20, 0.115), "foot_r": (-0.28, 0.06, 0.115), "hand_r": (0.18, -0.56, 0.82), "elbow_r_pole": (-0.18, -0.34, 0.70), "racket_tip_dir": (0.58, -0.80, -0.12), "base_red_normal": (0.80, 0.58, 0.08), "racket_tilt_deg": (0.0, 38.0, 0.0), "hand_l": (0.42, -0.08, 0.90), "elbow_l_pole": (0.50, 0.16, 0.90)})),
         (24, READY),
     ]))
     specs.append(("serve_toss_stroke", 38, [
