@@ -1,0 +1,569 @@
+class_name SpinVisualizer
+extends Node3D
+
+const _HUMAN_MESH_SCENE: PackedScene = preload("res://simple_male_humanoid_body_-_by_jeanx.glb")
+const _FOCUS_TIME_SCALE: float = 0.45
+const _MAX_TRAIL_POINTS: int = 320
+const _AUTO_RESET_DELAY: float = 1.6
+
+var _ball_state: BallState = BallState.new()
+var _sim_accumulator: float = 0.0
+var _focus_enabled: bool = false
+var _hardcore_enabled: bool = false
+var _keep_ghost_trail: bool = true
+var _camera_index: int = 0
+var _current_preset: int = 1
+var _post_bounce_timer: float = -1.0
+var _active_shot_dir_z: float = -1.0
+var _last_result: ShotResult = null
+var _last_preset_name: String = ""
+var _first_bounce_pos: Vector3 = Vector3.ZERO
+var _recorded_first_bounce: bool = false
+
+var _camera: Camera3D = null
+var _ball_root: Node3D = null
+var _ball_mesh: MeshInstance3D = null
+var _aura_ring: MeshInstance3D = null
+var _aura_material: StandardMaterial3D = null
+var _target_marker: MeshInstance3D = null
+var _bounce_marker: MeshInstance3D = null
+var _trail_mesh: ImmediateMesh = null
+var _trail_material: StandardMaterial3D = null
+var _ghost_mesh: ImmediateMesh = null
+var _ghost_material: StandardMaterial3D = null
+var _trail_points: Array[Vector3] = []
+var _ghost_points: Array[Vector3] = []
+var _ghost_color: Color = Color(0.75, 0.80, 0.90, 0.45)
+var _hud_label: Label = null
+
+
+func _ready() -> void:
+	_build_environment()
+	_build_court()
+	_build_players()
+	_build_ball_and_trails()
+	_build_camera()
+	_build_hud()
+	_fire_preset(1)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not (event is InputEventKey):
+		return
+	var key_event: InputEventKey = event as InputEventKey
+	if not key_event.pressed or key_event.echo:
+		return
+
+	match key_event.keycode:
+		KEY_1:
+			_fire_preset(1)
+		KEY_2:
+			_fire_preset(2)
+		KEY_3:
+			_fire_preset(3)
+		KEY_4:
+			_fire_preset(4)
+		KEY_5:
+			_fire_preset(5)
+		KEY_6:
+			_fire_preset(6)
+		KEY_7:
+			_fire_preset(7)
+		KEY_8:
+			_fire_preset(8)
+		KEY_9:
+			_fire_preset(9)
+		KEY_R:
+			_fire_preset(_current_preset)
+		KEY_SPACE:
+			_focus_enabled = not _focus_enabled
+			_update_hud()
+		KEY_C:
+			_camera_index = (_camera_index + 1) % 3
+			_apply_camera_preset()
+			_update_hud()
+		KEY_H:
+			_hardcore_enabled = not _hardcore_enabled
+			_apply_aura_style()
+			_update_hud()
+		KEY_G:
+			_keep_ghost_trail = not _keep_ghost_trail
+			if not _keep_ghost_trail:
+				_ghost_points.clear()
+				_rebuild_trail(_ghost_mesh, _ghost_points)
+			_update_hud()
+
+
+func _process(delta: float) -> void:
+	var sim_scale: float = _FOCUS_TIME_SCALE if _focus_enabled else 1.0
+	_sim_accumulator += minf(delta, 0.05) * sim_scale
+
+	var steps_this_frame: int = 0
+	while _sim_accumulator >= TableSpec.FIXED_DT and steps_this_frame < 16:
+		_step_ball_once()
+		_sim_accumulator -= TableSpec.FIXED_DT
+		steps_this_frame += 1
+
+	_sync_ball_visuals(delta * sim_scale)
+
+	if _post_bounce_timer >= 0.0:
+		_post_bounce_timer += delta
+		if _post_bounce_timer >= _AUTO_RESET_DELAY:
+			_fire_preset(_current_preset, false)
+
+
+func _step_ball_once() -> void:
+	var result: StepResult = BallPhysics.step(_ball_state, TableSpec.FIXED_DT)
+	_ball_state = result.state
+	_append_trail_point(_ball_state.position)
+
+	for ev: CollisionEvent in result.events:
+		if not _recorded_first_bounce and (
+			ev.contact_type == TableSpec.ContactType.TABLE_SURFACE
+			or ev.contact_type == TableSpec.ContactType.TABLE_EDGE
+		):
+			_recorded_first_bounce = true
+			_first_bounce_pos = ev.position
+			_bounce_marker.position = Vector3(ev.position.x, TableSpec.TABLE_HEIGHT + 0.004, ev.position.z)
+			_bounce_marker.visible = true
+			_update_hud()
+		if ev.contact_type == TableSpec.ContactType.FLOOR and _post_bounce_timer < 0.0:
+			_post_bounce_timer = 0.0
+
+	if _post_bounce_timer < 0.0 and (_ball_state.position.length() > 5.0 or not _ball_state.is_live):
+		_post_bounce_timer = 0.0
+
+
+func _sync_ball_visuals(visual_dt: float) -> void:
+	_ball_root.position = _ball_state.position
+	var spin_rate: float = _ball_state.spin.length()
+	if spin_rate > 0.01:
+		var axis: Vector3 = _ball_state.spin / spin_rate
+		var angle: float = minf(spin_rate * visual_dt * 0.25, 0.8)
+		_ball_mesh.rotate(axis, angle)
+
+	var aura_scale: float = 1.0 + 0.45 * SpinAura.spin_intensity(_ball_state.spin)
+	_aura_ring.scale = Vector3.ONE * aura_scale
+	if _camera != null:
+		var to_cam: Vector3 = _camera.global_position - _aura_ring.global_position
+		if to_cam.length_squared() > 0.0001:
+			var up_vec: Vector3 = Vector3.FORWARD if absf(to_cam.normalized().dot(Vector3.UP)) > 0.98 else Vector3.UP
+			_aura_ring.look_at(_camera.global_position, up_vec)
+			_aura_ring.rotate_object_local(Vector3.RIGHT, PI * 0.5)
+
+
+func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true) -> void:
+	if save_previous_as_ghost and _keep_ghost_trail and _trail_points.size() > 4:
+		_ghost_points = _trail_points.duplicate()
+		_ghost_color = Color(_trail_material.albedo_color.r, _trail_material.albedo_color.g, _trail_material.albedo_color.b, 0.35)
+		_ghost_material.albedo_color = _ghost_color
+		_rebuild_trail(_ghost_mesh, _ghost_points)
+
+	_current_preset = preset_id
+	_sim_accumulator = 0.0
+	_post_bounce_timer = -1.0
+	_recorded_first_bounce = false
+	_bounce_marker.visible = false
+	_trail_points.clear()
+
+	var req: ShotRequest = ShotRequest.new()
+	req.striker = TableSpec.CourtSide.PLAYER
+	req.contact_position = Vector3(0.0, 0.98, 1.15)
+	req.target_xz = Vector2(0.0, -0.95)
+	req.balance = 1.0
+	req.timing_error = 0.0
+
+	match preset_id:
+		1:
+			_last_preset_name = "1: Topspin Drive (Orange)"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.95
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.80
+			req.stroke_distance = 0.75
+			req.in_sweet_spot = true
+		2:
+			_last_preset_name = "2: Heavy Backspin Chop (Cyan)"
+			req.mode = TableSpec.ShotMode.CHOP
+			req.contact_position = Vector3(0.0, 0.92, 1.22)
+			req.topspin_input = -1.0
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.85
+			req.stroke_distance = 0.80
+			req.in_sweet_spot = true
+		3:
+			_last_preset_name = "3: Right Sidespin Curve (Lime)"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.10
+			req.sidespin_input = 1.0
+			req.stroke_speed = 0.78
+			req.target_xz = Vector2(0.25, -0.95)
+		4:
+			_last_preset_name = "4: Left Sidespin Curve (Magenta)"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.10
+			req.sidespin_input = -1.0
+			req.stroke_speed = 0.78
+			req.target_xz = Vector2(-0.25, -0.95)
+		5:
+			_last_preset_name = "5: Compound Topspin + Right Sidespin"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.85
+			req.sidespin_input = 0.90
+			req.stroke_speed = 0.88
+			req.in_sweet_spot = true
+			req.sidestep_tilted = true
+			req.target_xz = Vector2(0.32, -1.02)
+		6:
+			_last_preset_name = "6: Short Push (Near Net)"
+			req.mode = TableSpec.ShotMode.PUSH
+			req.contact_position = Vector3(0.0, 0.92, 0.95)
+			req.topspin_input = -0.85
+			req.stroke_distance = 0.15
+			req.stroke_speed = 0.75
+		7:
+			_last_preset_name = "7: Long Push (Deep Baseline)"
+			req.mode = TableSpec.ShotMode.PUSH
+			req.contact_position = Vector3(0.0, 0.92, 0.95)
+			req.topspin_input = -0.85
+			req.stroke_distance = 0.90
+			req.stroke_speed = 0.75
+		8:
+			_last_preset_name = "8: High-Ball Flat Smash"
+			req.mode = TableSpec.ShotMode.FLAT_HIT
+			req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.44, 0.95)
+			req.topspin_input = 0.0
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.95
+			req.in_sweet_spot = true
+			req.target_xz = Vector2(0.20, -1.05)
+		9:
+			_last_preset_name = "9: Zero-Spin Reference Drive"
+			req.mode = TableSpec.ShotMode.FLAT_HIT
+			req.contact_position = Vector3(0.0, 0.98, 1.15)
+			req.topspin_input = 0.0
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.55
+			req.target_xz = Vector2(0.0, -0.95)
+
+	_last_result = ShotSolver.solve(req)
+	_active_shot_dir_z = -1.0
+
+	_ball_state = BallState.new()
+	_ball_state.position = req.contact_position
+	_ball_state.velocity = _last_result.launch_velocity
+	_ball_state.spin = _last_result.launch_spin
+	_ball_state.last_hit_by = TableSpec.CourtSide.PLAYER
+
+	_target_marker.position = Vector3(req.target_xz.x, TableSpec.TABLE_HEIGHT + 0.003, req.target_xz.y)
+	_target_marker.visible = req.mode != TableSpec.ShotMode.PUSH
+
+	_append_trail_point(_ball_state.position)
+	_apply_aura_style()
+	_sync_ball_visuals(0.0)
+	_update_hud()
+
+
+func _apply_aura_style() -> void:
+	var spin_color: Color = SpinAura.color_for_spin(_ball_state.spin, _active_shot_dir_z)
+	if _hardcore_enabled:
+		_aura_ring.visible = false
+		_trail_material.albedo_color = Color(0.85, 0.88, 0.92, 0.35)
+		_trail_material.emission = Color(0.2, 0.2, 0.2)
+	else:
+		_aura_ring.visible = SpinAura.spin_intensity(_ball_state.spin) > 0.08
+		_aura_material.albedo_color = Color(spin_color.r, spin_color.g, spin_color.b, 0.75)
+		_aura_material.emission = spin_color * 1.4
+		_trail_material.albedo_color = Color(spin_color.r, spin_color.g, spin_color.b, 0.85)
+		_trail_material.emission = spin_color * 1.2
+
+
+func _append_trail_point(pos: Vector3) -> void:
+	if _trail_points.size() > 0 and _trail_points[_trail_points.size() - 1].distance_squared_to(pos) < 0.00025:
+		return
+	_trail_points.append(pos)
+	if _trail_points.size() > _MAX_TRAIL_POINTS:
+		_trail_points.pop_front()
+	_rebuild_trail(_trail_mesh, _trail_points)
+
+
+func _rebuild_trail(mesh: ImmediateMesh, points: Array[Vector3]) -> void:
+	mesh.clear_surfaces()
+	if points.size() < 2:
+		return
+	mesh.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
+	for pt: Vector3 in points:
+		mesh.surface_add_vertex(pt)
+	mesh.surface_end()
+
+
+func _build_environment() -> void:
+	var env: Environment = Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color("#121722")
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("#8FA4C2")
+	env.ambient_light_energy = 0.55
+
+	var world_env: WorldEnvironment = WorldEnvironment.new()
+	world_env.environment = env
+	add_child(world_env)
+
+	var key_light: DirectionalLight3D = DirectionalLight3D.new()
+	key_light.rotation_degrees = Vector3(-58.0, 28.0, 0.0)
+	key_light.light_energy = 1.45
+	key_light.shadow_enabled = true
+	add_child(key_light)
+
+	var rim_light: OmniLight3D = OmniLight3D.new()
+	rim_light.position = Vector3(0.0, 2.8, 0.0)
+	rim_light.omni_range = 8.0
+	rim_light.light_energy = 0.9
+	add_child(rim_light)
+
+
+func _build_court() -> void:
+	var floor_mesh: MeshInstance3D = _make_box(
+		Vector3(10.0, 0.05, 12.0),
+		Vector3(0.0, -0.025, 0.0),
+		Color("#252B36")
+	)
+	add_child(floor_mesh)
+
+	var top_thickness: float = 0.04
+	var table_top: MeshInstance3D = _make_box(
+		Vector3(TableSpec.TABLE_WIDTH, top_thickness, TableSpec.TABLE_LENGTH),
+		Vector3(0.0, TableSpec.TABLE_HEIGHT - top_thickness * 0.5, 0.0),
+		Color("#133C7A")
+	)
+	add_child(table_top)
+
+	var line_y: float = TableSpec.TABLE_HEIGHT + 0.0015
+	var line_w: float = 0.02
+	add_child(_make_box(Vector3(TableSpec.TABLE_WIDTH, 0.002, line_w), Vector3(0.0, line_y, TableSpec.HALF_LENGTH - line_w * 0.5), Color.WHITE))
+	add_child(_make_box(Vector3(TableSpec.TABLE_WIDTH, 0.002, line_w), Vector3(0.0, line_y, -TableSpec.HALF_LENGTH + line_w * 0.5), Color.WHITE))
+	add_child(_make_box(Vector3(line_w, 0.002, TableSpec.TABLE_LENGTH), Vector3(TableSpec.HALF_WIDTH - line_w * 0.5, line_y, 0.0), Color.WHITE))
+	add_child(_make_box(Vector3(line_w, 0.002, TableSpec.TABLE_LENGTH), Vector3(-TableSpec.HALF_WIDTH + line_w * 0.5, line_y, 0.0), Color.WHITE))
+	add_child(_make_box(Vector3(0.006, 0.002, TableSpec.TABLE_LENGTH), Vector3(0.0, line_y, 0.0), Color(0.95, 0.95, 0.95)))
+
+	var leg_h: float = TableSpec.TABLE_HEIGHT - top_thickness
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			add_child(_make_box(
+				Vector3(0.06, leg_h, 0.06),
+				Vector3(sx * (TableSpec.HALF_WIDTH - 0.14), leg_h * 0.5, sz * (TableSpec.HALF_LENGTH - 0.22)),
+				Color("#1B1F27")
+			))
+
+	var net_mat: StandardMaterial3D = StandardMaterial3D.new()
+	net_mat.albedo_color = Color(0.08, 0.10, 0.14, 0.65)
+	net_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var net_mesh: MeshInstance3D = MeshInstance3D.new()
+	var net_box: BoxMesh = BoxMesh.new()
+	net_box.size = Vector3(TableSpec.NET_HALF_WIDTH * 2.0, TableSpec.NET_HEIGHT - 0.015, 0.006)
+	net_mesh.mesh = net_box
+	net_mesh.material_override = net_mat
+	net_mesh.position = Vector3(0.0, TableSpec.TABLE_HEIGHT + (TableSpec.NET_HEIGHT - 0.015) * 0.5, 0.0)
+	add_child(net_mesh)
+
+	add_child(_make_box(
+		Vector3(TableSpec.NET_HALF_WIDTH * 2.0, 0.015, 0.010),
+		Vector3(0.0, TableSpec.NET_TOP_Y - 0.0075, 0.0),
+		Color("#F5F7FA")
+	))
+
+	for sx: float in [-1.0, 1.0]:
+		add_child(_make_box(
+			Vector3(0.025, TableSpec.NET_HEIGHT + 0.02, 0.025),
+			Vector3(sx * TableSpec.NET_HALF_WIDTH, TableSpec.TABLE_HEIGHT + TableSpec.NET_HEIGHT * 0.5, 0.0),
+			Color("#3A4252")
+		))
+
+
+func _build_players() -> void:
+	var player_body: Node3D = _HUMAN_MESH_SCENE.instantiate() as Node3D
+	player_body.position = Vector3(0.28, 0.0, 1.80)
+	player_body.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+	_apply_silhouette_fade(player_body, 0.32)
+	add_child(player_body)
+
+	var opp_body: Node3D = _HUMAN_MESH_SCENE.instantiate() as Node3D
+	opp_body.position = Vector3(-0.18, 0.0, -1.80)
+	add_child(opp_body)
+
+
+func _apply_silhouette_fade(root: Node, alpha: float) -> void:
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = Color(0.70, 0.80, 0.95, alpha)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	for child: Node in root.get_children():
+		if child is MeshInstance3D:
+			(child as MeshInstance3D).material_override = mat
+		_apply_silhouette_fade(child, alpha)
+
+
+func _build_ball_and_trails() -> void:
+	_ball_root = Node3D.new()
+	add_child(_ball_root)
+
+	_ball_mesh = MeshInstance3D.new()
+	var sphere: SphereMesh = SphereMesh.new()
+	sphere.radius = TableSpec.BALL_RADIUS
+	sphere.height = TableSpec.BALL_RADIUS * 2.0
+	sphere.radial_segments = 24
+	sphere.rings = 16
+	_ball_mesh.mesh = sphere
+
+	var ball_mat: StandardMaterial3D = StandardMaterial3D.new()
+	ball_mat.albedo_color = Color("#FFFDF5")
+	ball_mat.roughness = 0.25
+	_ball_mesh.material_override = ball_mat
+	_ball_root.add_child(_ball_mesh)
+
+	var seam: MeshInstance3D = MeshInstance3D.new()
+	var seam_torus: TorusMesh = TorusMesh.new()
+	seam_torus.inner_radius = TableSpec.BALL_RADIUS * 0.94
+	seam_torus.outer_radius = TableSpec.BALL_RADIUS * 1.04
+	seam.mesh = seam_torus
+	var seam_mat: StandardMaterial3D = StandardMaterial3D.new()
+	seam_mat.albedo_color = Color("#1F242D")
+	seam.material_override = seam_mat
+	_ball_mesh.add_child(seam)
+
+	_aura_ring = MeshInstance3D.new()
+	var aura_torus: TorusMesh = TorusMesh.new()
+	aura_torus.inner_radius = TableSpec.BALL_RADIUS * 1.35
+	aura_torus.outer_radius = TableSpec.BALL_RADIUS * 1.75
+	_aura_ring.mesh = aura_torus
+	_aura_ring.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	_aura_material = StandardMaterial3D.new()
+	_aura_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_aura_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_aura_material.emission_enabled = true
+	_aura_ring.material_override = _aura_material
+	_ball_root.add_child(_aura_ring)
+
+	_trail_mesh = ImmediateMesh.new()
+	_trail_material = StandardMaterial3D.new()
+	_trail_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_trail_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_trail_material.emission_enabled = true
+	var trail_node: MeshInstance3D = MeshInstance3D.new()
+	trail_node.mesh = _trail_mesh
+	trail_node.material_override = _trail_material
+	add_child(trail_node)
+
+	_ghost_mesh = ImmediateMesh.new()
+	_ghost_material = StandardMaterial3D.new()
+	_ghost_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_ghost_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_ghost_material.albedo_color = _ghost_color
+	var ghost_node: MeshInstance3D = MeshInstance3D.new()
+	ghost_node.mesh = _ghost_mesh
+	ghost_node.material_override = _ghost_material
+	add_child(ghost_node)
+
+	_target_marker = _make_ring(0.06, 0.085, Color("#FFD54F"))
+	add_child(_target_marker)
+
+	_bounce_marker = _make_ring(0.025, 0.045, Color("#00E676"))
+	_bounce_marker.visible = false
+	add_child(_bounce_marker)
+
+
+func _build_camera() -> void:
+	_camera = Camera3D.new()
+	_camera.fov = 52.0
+	add_child(_camera)
+	_apply_camera_preset()
+
+
+func _apply_camera_preset() -> void:
+	match _camera_index:
+		0:
+			_camera.position = Vector3(0.0, 1.95, 2.75)
+			_camera.look_at(Vector3(0.0, 0.86, -0.35), Vector3.UP)
+		1:
+			_camera.position = Vector3(2.85, 1.48, 0.0)
+			_camera.look_at(Vector3(0.0, 0.90, 0.0), Vector3.UP)
+		2:
+			_camera.position = Vector3(0.0, 3.65, 0.01)
+			_camera.look_at(Vector3(0.0, TableSpec.TABLE_HEIGHT, 0.0), Vector3.UP)
+
+
+func _build_hud() -> void:
+	var layer: CanvasLayer = CanvasLayer.new()
+	add_child(layer)
+
+	var panel: PanelContainer = PanelContainer.new()
+	panel.position = Vector2(16.0, 16.0)
+	layer.add_child(panel)
+
+	var margin: MarginContainer = MarginContainer.new()
+	margin.add_theme_constant_override("margin_left", 14)
+	margin.add_theme_constant_override("margin_right", 14)
+	margin.add_theme_constant_override("margin_top", 10)
+	margin.add_theme_constant_override("margin_bottom", 10)
+	panel.add_child(margin)
+
+	_hud_label = Label.new()
+	margin.add_child(_hud_label)
+
+
+func _update_hud() -> void:
+	if _hud_label == null or _last_result == null:
+		return
+	var cam_names: Array[String] = ["Behind Player", "Side Broadcast (Dip/Float)", "Top-Down (Sidespin Curve)"]
+	var speed_ms: float = _last_result.launch_velocity.length()
+	var spin_rads: float = _last_result.launch_spin.length()
+	var bounce_text: String = "in flight"
+	if _recorded_first_bounce:
+		bounce_text = "(%.2f, %.2f) m" % [_first_bounce_pos.x, _first_bounce_pos.z]
+
+	_hud_label.text = "\n".join([
+		"Table Tennis Spin Visualizer (BallPhysics + ShotSolver)",
+		"Shot: %s | Quality: %s | Smash: %s" % [
+			_last_preset_name,
+			TableSpec.ShotQuality.keys()[_last_result.quality],
+			"YES" if _last_result.is_smash else "no",
+		],
+		"Launch: %.2f m/s | Spin: %.0f rad/s | Net clearance: %.2f m | Bounce: %s" % [
+			speed_ms,
+			spin_rads,
+			_last_result.net_clearance,
+			bounce_text,
+		],
+		"Camera [C]: %s | Focus [Space]: %s | Hardcore [H]: %s | Ghost Trail [G]: %s" % [
+			cam_names[_camera_index],
+			"ON (0.45x)" if _focus_enabled else "OFF",
+			"ON (no aura)" if _hardcore_enabled else "OFF",
+			"ON" if _keep_ghost_trail else "OFF",
+		],
+		"Keys: [1] Topspin  [2] Backspin Chop  [3] Right Sidespin  [4] Left Sidespin  [5] Compound",
+		"      [6] Short Push  [7] Long Push  [8] High Smash  [9] Zero-Spin Ref  [R] Replay",
+	])
+
+
+func _make_box(size: Vector3, pos: Vector3, color: Color) -> MeshInstance3D:
+	var node: MeshInstance3D = MeshInstance3D.new()
+	var mesh: BoxMesh = BoxMesh.new()
+	mesh.size = size
+	node.mesh = mesh
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = color
+	node.material_override = mat
+	node.position = pos
+	return node
+
+
+func _make_ring(inner_r: float, outer_r: float, color: Color) -> MeshInstance3D:
+	var node: MeshInstance3D = MeshInstance3D.new()
+	var torus: TorusMesh = TorusMesh.new()
+	torus.inner_radius = inner_r
+	torus.outer_radius = outer_r
+	node.mesh = torus
+	var mat: StandardMaterial3D = StandardMaterial3D.new()
+	mat.albedo_color = color
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	node.material_override = mat
+	return node
