@@ -6,12 +6,16 @@ A PC-first 3D table tennis game inspired by *Rockstar Games Presents Table Tenni
 
 ### Strokes & Aiming
 
+**Stance**:
+The latched readiness posture (Forehand, Backhand, or Push) that persists until changed, governing the player's active Strike Zone, Sweet Spot, and allowed Strokes.
+_Avoid_: Shot type, grip mode, weapon mode
+
 **Strike Zone**:
-The quarter-circle reachable area around a player, determined by their body position and facing direction, within which they can legally strike the ball.
+The stance-dependent reachable area around a player, determined by their body position, facing direction, and active Stance, within which they can legally strike the ball.
 _Avoid_: Hit box, able-to-hit-in zone, reach arc
 
 **Sweet Spot**:
-The optimal pocket inside the Strike Zone aligned with the racket hand; meeting the ball here expands the timing window and boosts speed on attacking Strokes or spin on Chops.
+The optimal pocket inside the active Stance's Strike Zone; meeting the ball here expands the timing window and boosts speed on attacking Strokes or spin on Chops and Pushes.
 _Avoid_: Sweat zone, perfect zone, hot spot
 
 **Aim Lock**:

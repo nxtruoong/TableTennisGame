@@ -1,3 +1,7 @@
+---
+status: superseded by ADR-0005
+---
+
 # Use Two-Phase Aim-Lock Mouse Strokes and Three-Tier Footwork for PC Controls
 
 Rather than translating *Rockstar Games Presents Table Tennis*'s gamepad button-charge controls directly to PC—or mapping raw 2D mouse movement to a free-floating 3D paddle—we adopt a PC-native **Two-Phase Aim-Lock** control scheme: free mouse movement rotates facing and the quarter-circle **Strike Zone**, while holding any spin chord (Left/Right Click for sidespin, Mouse4/Mouse5 for top/backspin) or `E` (Flat Hit) locks aim and turns vertical mouse motion into a directional **Stroke** (down-to-up for attacking strokes/drives, up-to-down for **Chops**; `Q` enters **Push** mode where stroke travel controls Short vs. Long Push depth). Footwork uses a three-tier **Balance** system (`WASD` normal maneuver, double-tap `WASD` **Sidestep** with Strike Zone tilt toward the **Sweet Spot**, and `WASD` + `Shift` **Dive** with heavy Balance loss), with `Space` triggering **Focus Mode**.
