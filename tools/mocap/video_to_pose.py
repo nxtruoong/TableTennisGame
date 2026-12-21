@@ -185,6 +185,7 @@ def extract_pose(args):
             debug_writer = cv2.VideoWriter(str(args.debug_video), fourcc, fps, (width, height))
 
         raw_world_list = []
+        raw_2d_list = []
         raw_vis_list = []
         timestamps = []
         detected_count = 0
@@ -202,6 +203,7 @@ def extract_pose(args):
                 res = landmarker.detect_for_video(mp_image, ts_ms)
 
                 world_arr = np.full((len(LANDMARK_NAMES), 3), np.nan, dtype=np.float64)
+                img2d_arr = np.full((len(LANDMARK_NAMES), 2), np.nan, dtype=np.float64)
                 vis_arr = np.zeros((len(LANDMARK_NAMES),), dtype=np.float64)
                 lm2d = None
 
@@ -214,11 +216,17 @@ def extract_pose(args):
                         world_arr[j, 1] = lm.y
                         world_arr[j, 2] = lm.z
                         vis_arr[j] = getattr(lm, "visibility", 1.0)
+                    if lm2d is not None:
+                        cw, ch = float(x1 - x0), float(y1 - y0)
+                        for j, lm in enumerate(lm2d):
+                            img2d_arr[j, 0] = x0 + lm.x * cw
+                            img2d_arr[j, 1] = y0 + lm.y * ch
 
                 if debug_writer is not None:
                     debug_writer.write(draw_debug_overlay(frame_bgr, lm2d, (x0, y0, x1, y1)))
 
                 raw_world_list.append(world_arr)
+                raw_2d_list.append(img2d_arr)
                 raw_vis_list.append(vis_arr)
                 timestamps.append(frame_idx / fps)
                 frame_idx += 1
@@ -231,6 +239,7 @@ def extract_pose(args):
         raise RuntimeError("No frames read from video")
 
     raw_world = np.stack(raw_world_list, axis=0)
+    raw_2d = np.stack(raw_2d_list, axis=0)
     raw_vis = np.stack(raw_vis_list, axis=0)
     smoothed_world, valid_mask = interpolate_and_smooth(
         raw_world, raw_vis, args.smooth_window, args.smooth_polyorder
@@ -239,6 +248,7 @@ def extract_pose(args):
     frames_out = []
     for i in range(len(timestamps)):
         lm_dict = {}
+        lm2d_dict = {}
         vis_dict = {}
         for j, name in enumerate(LANDMARK_NAMES):
             lm_dict[name] = [
@@ -246,11 +256,14 @@ def extract_pose(args):
                 round(float(smoothed_world[i, j, 1]), 5),
                 round(float(smoothed_world[i, j, 2]), 5),
             ]
+            if np.isfinite(raw_2d[i, j, 0]):
+                lm2d_dict[name] = [round(float(raw_2d[i, j, 0]), 2), round(float(raw_2d[i, j, 1]), 2)]
             vis_dict[name] = round(float(raw_vis[i, j]), 3)
         frames_out.append({
             "frame": i,
             "t": round(float(timestamps[i]), 5),
             "landmarks_mp": lm_dict,
+            "landmarks_2d": lm2d_dict,
             "visibility": vis_dict,
         })
 
@@ -261,6 +274,7 @@ def extract_pose(args):
         "schema_version": 1,
         "action_name": args.action_name,
         "source_video": str(Path(args.video).resolve()),
+        "image_size": [width, height],
         "fps": round(float(fps), 3),
         "frame_count": len(frames_out),
         "detected_frames": detected_count,
