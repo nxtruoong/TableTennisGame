@@ -15,8 +15,10 @@ const _SPIN_INPUT_STEP: float = 0.25
 const _DOUBLE_TAP_WINDOW_SEC: float = 0.24
 const _MACHINE_FEED_DELAY: float = 0.85
 const _POINT_RESET_DELAY: float = 1.35
+const _CONFIG_FILE_PATH: String = "user://game_config.cfg"
 
 var _court_mode: CourtMode = CourtMode.SHOWCASE
+var _game_config: GameConfig = GameConfig.new()
 var _ball_state: BallState = BallState.new()
 var _player_fw: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
 var _opp_fw: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.OPPONENT)
@@ -119,10 +121,13 @@ var _trail_points: Array[Vector3] = []
 var _ghost_points: Array[Vector3] = []
 var _ghost_color: Color = Color(0.75, 0.80, 0.90, 0.45)
 var _hud_label: Label = null
+var _speed_slider: HSlider = null
+var _speed_value_label: Label = null
 var _help_panel: PanelContainer = null
 
 
 func _ready() -> void:
+	_load_game_config()
 	_build_environment()
 	_build_court()
 	_build_players()
@@ -143,7 +148,9 @@ func _ready() -> void:
 	add_child(_scoreboard)
 	_build_camera()
 	_build_hud()
+	_sync_rig_speed_scale()
 	_fire_preset(1)
+	_sync_controlling_strike_zone()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -260,6 +267,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _callouts != null:
 				_callouts.set_enabled(not _hardcore_enabled)
 			_apply_aura_style()
+			_sync_controlling_strike_zone()
 			_update_hud()
 		KEY_G:
 			_keep_ghost_trail = not _keep_ghost_trail
@@ -340,6 +348,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				_queued_split_step = true
 		KEY_K:
 			_toggle_instant_replay()
+		KEY_MINUS, KEY_KP_SUBTRACT:
+			_change_game_speed(-1)
+		KEY_EQUAL, KEY_KP_ADD:
+			_change_game_speed(1)
 		KEY_F1:
 			if _help_panel != null:
 				_help_panel.visible = not _help_panel.visible
@@ -350,8 +362,6 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _process(delta: float) -> void:
 	_clock_sec += delta
-	_player_hit_cooldown = maxf(0.0, _player_hit_cooldown - delta)
-	_opp_hit_cooldown = maxf(0.0, _opp_hit_cooldown - delta)
 	_camera_shake_timer = maxf(0.0, _camera_shake_timer - delta)
 
 	if _replay_active:
@@ -369,13 +379,17 @@ func _process(delta: float) -> void:
 			_focus_enabled = false
 			_sync_rig_speed_scale()
 
-	var sim_scale: float = _FOCUS_TIME_SCALE if _focus_enabled else 1.0
+	var sim_scale: float = _effective_sim_scale()
 	var scaled_dt: float = minf(delta, 0.05) * sim_scale
+	_player_hit_cooldown = maxf(0.0, _player_hit_cooldown - scaled_dt)
+	_opp_hit_cooldown = maxf(0.0, _opp_hit_cooldown - scaled_dt)
 
 	if _court_mode != CourtMode.SHOWCASE:
 		_step_interactive_players(scaled_dt)
 		if _serve_toss_active:
 			_step_serve_toss(scaled_dt)
+	else:
+		_sync_controlling_strike_zone()
 
 	_sim_accumulator += scaled_dt
 	var steps_this_frame: int = 0
@@ -481,9 +495,7 @@ func _step_interactive_players(dt: float) -> void:
 	var p_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(_player_fw, _ball_state.position)
 	if _player_rig != null:
 		_player_rig.sync_footwork(_player_fw, dt)
-	if _player_zone_visual != null:
-		_player_zone_visual.visible = true
-		_player_zone_visual.sync_state(_player_fw, p_eval)
+	_sync_controlling_strike_zone(p_eval)
 
 	if _court_mode == CourtMode.AI_MATCH and _ai_demo_mode and demo_player_dec.get("should_strike", false) and _player_hit_cooldown <= 0.0 and _rally_state.phase == RallyState.Phase.IN_RALLY:
 		var dp_req: ShotRequest = demo_player_dec["shot_request"]
@@ -607,8 +619,7 @@ func _cycle_court_mode() -> void:
 		_opp_rig.position = Vector3(_opp_fw.position_xz.x, 0.0, _opp_fw.position_xz.y)
 		_opp_rig.rotation_degrees = Vector3.ZERO
 
-	if _player_zone_visual != null:
-		_player_zone_visual.visible = _court_mode != CourtMode.SHOWCASE
+	_sync_controlling_strike_zone()
 
 	match _court_mode:
 		CourtMode.SHOWCASE:
@@ -1375,11 +1386,73 @@ func _sync_opponent_kit_color() -> void:
 
 
 func _sync_rig_speed_scale() -> void:
-	var sim_scale: float = _FOCUS_TIME_SCALE if _focus_enabled else 1.0
+	var sim_scale: float = _effective_sim_scale()
 	if _player_rig != null:
 		_player_rig.set_speed_scale(sim_scale)
 	if _opp_rig != null:
 		_opp_rig.set_speed_scale(sim_scale)
+
+
+func _effective_sim_scale() -> float:
+	return _game_config.time_scale() * (_FOCUS_TIME_SCALE if _focus_enabled else 1.0)
+
+
+func _sync_controlling_strike_zone(precomputed_eval: StrikeReachEval = null) -> void:
+	if _player_zone_visual == null:
+		return
+	_player_zone_visual.visible = not _hardcore_enabled
+	if not _player_zone_visual.visible:
+		return
+	var eval: StrikeReachEval = precomputed_eval
+	if eval == null:
+		var probe_pos: Vector3 = _ball_state.position
+		if _court_mode == CourtMode.SHOWCASE:
+			var side_offset: float = -0.22 if _is_backhand_preview else 0.24
+			probe_pos = Vector3(
+				_player_fw.position_xz.x + side_offset,
+				0.0,
+				_player_fw.position_xz.y - 0.50
+			)
+		eval = PlayerFootworkSim.evaluate_contact(_player_fw, probe_pos)
+	_player_zone_visual.sync_state(_player_fw, eval)
+
+
+func _change_game_speed(delta_level: int) -> void:
+	_set_game_speed_level(_game_config.speed_level + delta_level)
+
+
+func _set_game_speed_level(level: int) -> void:
+	_game_config.set_speed_level(level)
+	_save_game_config()
+	_sync_rig_speed_scale()
+	_sync_speed_controls_ui()
+	_update_hud()
+
+
+func _on_speed_slider_changed(val: float) -> void:
+	var lvl: int = int(roundf(val))
+	if lvl != _game_config.speed_level:
+		_set_game_speed_level(lvl)
+
+
+func _sync_speed_controls_ui() -> void:
+	if _speed_slider != null and int(roundf(_speed_slider.value)) != _game_config.speed_level:
+		_speed_slider.set_value_no_signal(float(_game_config.speed_level))
+	if _speed_value_label != null:
+		_speed_value_label.text = "%d/10 (%.2fx)" % [_game_config.speed_level, _game_config.time_scale()]
+
+
+func _load_game_config() -> void:
+	var cfg: ConfigFile = ConfigFile.new()
+	if cfg.load(_CONFIG_FILE_PATH) == OK:
+		var saved_lvl: int = int(cfg.get_value("gameplay", "speed_level", GameConfig.DEFAULT_SPEED_LEVEL))
+		_game_config.set_speed_level(saved_lvl)
+
+
+func _save_game_config() -> void:
+	var cfg: ConfigFile = ConfigFile.new()
+	cfg.set_value("gameplay", "speed_level", _game_config.speed_level)
+	cfg.save(_CONFIG_FILE_PATH)
 
 
 func _cycle_rig_action(step: int) -> void:
@@ -1553,8 +1626,8 @@ func _apply_camera_preset() -> void:
 			_camera.position = Vector3(0.0, 3.65, 0.01)
 			_camera.look_at(Vector3(0.0, TableSpec.TABLE_HEIGHT, 0.0), Vector3.UP)
 		3:
-			_camera.position = Vector3(0.84, 1.32, 0.72)
-			_camera.look_at(Vector3(0.18, 0.96, 1.66), Vector3.UP)
+			_camera.position = Vector3(0.96, 1.32, 0.56)
+			_camera.look_at(Vector3(0.24, 1.08, 1.66), Vector3.UP)
 	if _player_rig != null:
 		_player_rig.set_body_silhouette_alpha(_BEHIND_CAMERA_BODY_ALPHA if _camera_index == 0 else 1.0)
 
@@ -1581,12 +1654,54 @@ func _build_hud() -> void:
 	margin.add_theme_constant_override("margin_bottom", 8)
 	panel.add_child(margin)
 
+	var hud_vbox: VBoxContainer = VBoxContainer.new()
+	hud_vbox.add_theme_constant_override("separation", 6)
+	margin.add_child(hud_vbox)
+
 	_hud_label = Label.new()
 	_hud_label.add_theme_font_size_override("font_size", 13)
-	margin.add_child(_hud_label)
+	hud_vbox.add_child(_hud_label)
+
+	var speed_row: HBoxContainer = HBoxContainer.new()
+	speed_row.add_theme_constant_override("separation", 8)
+	hud_vbox.add_child(speed_row)
+
+	var speed_title: Label = Label.new()
+	speed_title.text = "Game Speed [- / =]:"
+	speed_title.add_theme_font_size_override("font_size", 13)
+	speed_row.add_child(speed_title)
+
+	var minus_btn: Button = Button.new()
+	minus_btn.text = " - "
+	minus_btn.focus_mode = Control.FOCUS_NONE
+	minus_btn.add_theme_font_size_override("font_size", 12)
+	minus_btn.pressed.connect(func() -> void: _change_game_speed(-1))
+	speed_row.add_child(minus_btn)
+
+	_speed_slider = HSlider.new()
+	_speed_slider.min_value = float(GameConfig.MIN_SPEED_LEVEL)
+	_speed_slider.max_value = float(GameConfig.MAX_SPEED_LEVEL)
+	_speed_slider.step = 1.0
+	_speed_slider.value = float(_game_config.speed_level)
+	_speed_slider.custom_minimum_size = Vector2(160.0, 18.0)
+	_speed_slider.focus_mode = Control.FOCUS_NONE
+	_speed_slider.value_changed.connect(_on_speed_slider_changed)
+	speed_row.add_child(_speed_slider)
+
+	var plus_btn: Button = Button.new()
+	plus_btn.text = " + "
+	plus_btn.focus_mode = Control.FOCUS_NONE
+	plus_btn.add_theme_font_size_override("font_size", 12)
+	plus_btn.pressed.connect(func() -> void: _change_game_speed(1))
+	speed_row.add_child(plus_btn)
+
+	_speed_value_label = Label.new()
+	_speed_value_label.add_theme_font_size_override("font_size", 13)
+	speed_row.add_child(_speed_value_label)
+	_sync_speed_controls_ui()
 
 	_help_panel = PanelContainer.new()
-	_help_panel.position = Vector2(12.0, 138.0)
+	_help_panel.position = Vector2(12.0, 168.0)
 	_help_panel.add_theme_stylebox_override("panel", style)
 	_help_panel.visible = false
 	layer.add_child(_help_panel)
@@ -1601,13 +1716,13 @@ func _build_hud() -> void:
 	help_lbl.text = "\n".join([
 		"QUICK CONTROLS [F1 to hide]",
 		"[M] Mode (Showcase / Ball Machine / 1v1 AI)   [C] Camera   [U] Mute",
+		"[- / =] Game Speed 1-10 (or use HUD slider)   [Space] Focus Slow-Mo",
 		"[WASD] Step   [Double-Tap] Sidestep   [Shift] Dive   [Alt] Split-Step",
 		"[LMB] Serve / Drive (Swipe Down=Chop)   [RMB] Sidespin",
 		"[Q] Short/Long Push   [F] Chop   [E] Flat / Kill Smash",
-		"[Space] Focus Slow-Mo   [K] 0.35x Broadcast Replay",
 		"[P] Player Rubber   [Y] AI Style   [T] AI Difficulty   [V] Serve Style",
-		"[X] Pro Drills   [O] Best-of-5 / 1-Game   [N] AIvAI Demo   [L] Zero-Spin Arc",
-		"[H] Hardcore   [G] Ghost Trail   [R] Replay/Reset   [ [ / ] ] Rig Actions",
+		"[X] Pro Drills   [O] Best-of-5 / 1-Game   [N] AIvAI Demo   [K] Replay",
+		"[H] Hardcore (hides zones/aura)   [L] Zero-Spin Arc   [G] Ghost Trail",
 	])
 	help_margin.add_child(help_lbl)
 

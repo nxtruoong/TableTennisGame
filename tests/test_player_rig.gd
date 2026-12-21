@@ -18,6 +18,7 @@ func run_all() -> void:
 	_run_case("racket_tilt_modifier_additive_preserves_base_pose", _test_racket_tilt_modifier_additive_preserves_base_pose)
 	_run_case("player_rig_controller_syncs_footwork_and_urgent_actions", _test_player_rig_controller_syncs_footwork)
 	_run_case("strike_zone_visual_syncs_rings_and_balance_bar", _test_strike_zone_visual_syncs)
+	_run_case("game_config_speed_levels_1_to_10_scale_monotonically", _test_game_config_speed_levels)
 	_run_case("table_tennis_sfx_synthesizes_valid_pcm_streams", _test_table_tennis_sfx_streams)
 	_run_case("court_effects_ball_shadow_bounce_ripple_and_net_vibe", _test_court_effects)
 	_run_case("court_scoreboard_syncs_score_server_and_deuce", _test_court_scoreboard)
@@ -322,6 +323,18 @@ func _test_player_rig_controller_syncs_footwork() -> bool:
 func _test_strike_zone_visual_syncs() -> bool:
 	var vis: StrikeZoneVisual = StrikeZoneVisual.new()
 	var fw: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var ready_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.24, 0.92, fw.position_xz.y - 0.50))
+	vis.sync_state(fw, ready_eval)
+
+	var base_zone_col: Color = vis.get_strike_zone_color()
+	var base_sweet_col: Color = vis.get_sweet_spot_color()
+	_assert_true(base_zone_col.r > 0.90 and base_zone_col.g > 0.90 and base_zone_col.b > 0.90,
+		"Balanced Strike Zone must render as faded white, got %s" % str(base_zone_col))
+	_assert_true(base_sweet_col.g > 0.85 and base_sweet_col.g > base_sweet_col.r + 0.40 and base_sweet_col.g > base_sweet_col.b + 0.30,
+		"Sweet Spot must render as faded green, got %s" % str(base_sweet_col))
+	_assert_true(vis._strike_zone_mesh.position.y > TableSpec.TABLE_HEIGHT and vis._sweet_disc.position.y > vis._strike_zone_mesh.position.y,
+		"Faded white Strike Zone and faded green Sweet Spot must project cleanly at hitting height above table")
+
 	fw.sidestep_tilt_timer = 0.30
 	fw.sidestep_tilt_dir = 1.0
 	var eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.42, 0.92, fw.position_xz.y - 0.50))
@@ -329,22 +342,42 @@ func _test_strike_zone_visual_syncs() -> bool:
 
 	_assert_true(vis.position.is_equal_approx(Vector3(fw.position_xz.x, 0.0, fw.position_xz.y)),
 		"StrikeZoneVisual must track player XZ")
-	_assert_true(vis._sweet_disc.scale.x > 1.3,
-		"Sidestep tilt must enlarge sweet spot disc visually, got %.2f" % vis._sweet_disc.scale.x)
+	_assert_true(vis.get_sweet_spot_radius() > PlayerFootworkSim.BASE_SWEET_SPOT_RADIUS + 0.08,
+		"Sidestep tilt must enlarge sweet spot radius visually, got %.2f" % vis.get_sweet_spot_radius())
 	_assert_true(vis._balance_bar.position.z > 0.0,
 		"Player balance bar must sit behind player heels (+z)")
 
 	fw.tier = PlayerFootworkState.Tier.DIVE
 	fw.balance = 0.25
 	vis.sync_state(fw, eval)
-	_assert_true(vis._outer_ring.scale.x > 1.5,
-		"Dive must expand outer reach ring visually, got %.2f" % vis._outer_ring.scale.x)
-	_assert_true(vis._outer_mat.albedo_color.r > 0.9 and vis._outer_mat.albedo_color.g < 0.35,
-		"Low balance must shift outer ring to crimson warning")
+	_assert_true(vis.get_strike_zone_radius() > 1.5,
+		"Dive must expand Strike Zone reach visually, got %.2f" % vis.get_strike_zone_radius())
+	var danger_col: Color = vis.get_strike_zone_color()
+	_assert_true(danger_col.r > 0.9 and danger_col.g < 0.45,
+		"Low balance must shift Strike Zone to crimson warning")
 	_assert_true(vis._balance_bar.scale.x < 0.30,
 		"Balance bar scale must reflect low balance 0.25, got %.2f" % vis._balance_bar.scale.x)
 
 	vis.free()
+	return true
+
+
+func _test_game_config_speed_levels() -> bool:
+	var cfg: GameConfig = GameConfig.new()
+	_assert_true(cfg.speed_level == GameConfig.DEFAULT_SPEED_LEVEL and cfg.time_scale() < 0.80,
+		"Default game speed must be calmer than full 1.0x (lvl=%d, scale=%.2f)" % [cfg.speed_level, cfg.time_scale()])
+	_assert_true(is_equal_approx(GameConfig.time_scale_for_level(1), GameConfig.MIN_TIME_SCALE),
+		"Speed level 1 must map to MIN_TIME_SCALE")
+	_assert_true(is_equal_approx(GameConfig.time_scale_for_level(10), GameConfig.MAX_TIME_SCALE),
+		"Speed level 10 must map to MAX_TIME_SCALE")
+	var prev: float = 0.0
+	for lvl: int in range(1, 11):
+		var sc: float = GameConfig.time_scale_for_level(lvl)
+		_assert_true(sc > prev, "Game speed scale must increase monotonically at level %d" % lvl)
+		prev = sc
+	_assert_true(cfg.set_speed_level(-5) == 1 and cfg.set_speed_level(42) == 10,
+		"set_speed_level must clamp strictly to 1..10")
+	_assert_true(cfg.adjust_speed_level(-3) == 7, "adjust_speed_level(-3) from 10 must yield 7")
 	return true
 
 

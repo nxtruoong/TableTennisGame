@@ -13,6 +13,7 @@ Press `[M]` to cycle between the three modes:
 | Action | Key / Input |
 | :--- | :--- |
 | Switch Mode (Showcase / Ball Machine / 1v1 AI) | `M` |
+| Adjust Game Speed (1 to 10, scales ball and player speed, persisted) | `-` / `=` or HUD Slider |
 | Footwork Step | `W A S D` |
 | Explosive Sidestep (tilts Strike Zone into Golden Sweet Spot) | Double-tap `W A S D` |
 | Desperate Dive (extended reach, high balance and stamina cost) | `W A S D` + `Shift` |
@@ -35,7 +36,7 @@ Press `[M]` to cycle between the three modes:
 | 0.35x Slow-Motion Broadcast Instant Replay | `K` |
 | Cycle Camera (Behind Player / Side Broadcast / Top-Down / Racket Close-Up) | `C` |
 | Toggle Zero-Spin Reference Curve (Showcase) | `L` |
-| Toggle Hardcore Mode (hides Spin Aura and callouts) | `H` |
+| Toggle Hardcore Mode (hides Strike Zone, Sweet Spot, Spin Aura, and callouts) | `H` |
 | Toggle Ghost Trail | `G` |
 | Mute / Unmute Procedural Audio SFX | `U` |
 | Reset Match / Replay Shot / Fire Machine Feed | `R` |
