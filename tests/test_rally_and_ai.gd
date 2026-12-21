@@ -12,6 +12,8 @@ func run_all() -> void:
 	_run_case("ai_opponent_intercepts_and_returns_player_drive", _test_ai_opponent_intercepts_and_returns_player_drive)
 	_run_case("wide_sidespin_shot_forces_ai_sidestep_or_off_balance", _test_wide_sidespin_shot_forces_ai_sidestep_or_off_balance)
 	_run_case("rally_rules_legal_serve_fault_and_let_serve_replay", _test_rally_rules_serve_and_let)
+	_run_case("full_ai_vs_ai_multi_point_rally_stress_test", _test_full_ai_vs_ai_stress)
+	_run_case("rally_replay_buffer_records_interpolates_and_caps_ring", _test_rally_replay_buffer)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -195,4 +197,114 @@ func _test_rally_rules_serve_and_let() -> bool:
 		"Legal serve touching net cord must trigger LET_SERVE replay")
 	_assert_true(let_rs.player_score == 0 and let_rs.opponent_score == 0 and let_rs.server == TableSpec.CourtSide.PLAYER,
 		"LET_SERVE must keep score and server unchanged")
+	return true
+
+
+func _test_full_ai_vs_ai_stress() -> bool:
+	var rs: RallyState = RallyState.new()
+	var dt: float = TableSpec.FIXED_DT
+	var total_rallies: int = 0
+	var max_rally_hits: int = 0
+	var any_nan: bool = false
+
+	for _point_i: int in range(12):
+		if rs.phase == RallyState.Phase.MATCH_OVER:
+			break
+		var p_fw: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+		var o_fw: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.OPPONENT)
+		var srv_fw: PlayerFootworkState = p_fw if rs.server == TableSpec.CourtSide.PLAYER else o_fw
+		var srv_req: ShotRequest = AiOpponentSim.build_serve_request(srv_fw, _point_i, 0.85)
+		var srv_res: ShotResult = ShotSolver.solve_serve(srv_req)
+
+		var ball: BallState = BallState.new()
+		ball.position = srv_req.contact_position
+		ball.velocity = srv_res.launch_velocity
+		ball.spin = srv_res.launch_spin
+		ball.last_hit_by = rs.server
+		ball.is_serve = true
+		rs = RallyRules.begin_rally(rs)
+
+		var p_cd: float = 0.0
+		var o_cd: float = 0.0
+		for _step_i: int in range(3600):
+			p_cd = maxf(0.0, p_cd - dt)
+			o_cd = maxf(0.0, o_cd - dt)
+			var bres: StepResult = BallPhysics.step(ball, dt)
+			ball = bres.state
+			if not ball.position.is_finite() or not ball.velocity.is_finite() or not ball.spin.is_finite():
+				any_nan = true
+				break
+
+			var p_dec: Dictionary = AiOpponentSim.decide(p_fw, ball, rs.rally_hits, 0.88)
+			p_fw = PlayerFootworkSim.step(p_fw, p_dec["footwork_input"], dt)
+			var o_dec: Dictionary = AiOpponentSim.decide(o_fw, ball, rs.rally_hits, 0.80)
+			o_fw = PlayerFootworkSim.step(o_fw, o_dec["footwork_input"], dt)
+
+			if p_dec["should_strike"] and p_cd <= 0.0:
+				var p_req: ShotRequest = p_dec["shot_request"]
+				var p_res: ShotResult = ShotSolver.solve(p_req)
+				p_fw = PlayerFootworkSim.apply_contact_result(p_fw, p_dec["reach_eval"])
+				ball.position = p_req.contact_position
+				ball.velocity = p_res.launch_velocity
+				ball.spin = p_res.launch_spin
+				ball.last_hit_by = TableSpec.CourtSide.PLAYER
+				ball.bounces_player_side = 0
+				ball.bounces_opponent_side = 0
+				ball.is_serve = false
+				p_cd = 0.25
+				rs = RallyRules.on_shot_hit(rs, TableSpec.CourtSide.PLAYER, p_res.quality)
+			elif o_dec["should_strike"] and o_cd <= 0.0:
+				var o_req: ShotRequest = o_dec["shot_request"]
+				var o_res: ShotResult = ShotSolver.solve(o_req)
+				o_fw = PlayerFootworkSim.apply_contact_result(o_fw, o_dec["reach_eval"])
+				ball.position = o_req.contact_position
+				ball.velocity = o_res.launch_velocity
+				ball.spin = o_res.launch_spin
+				ball.last_hit_by = TableSpec.CourtSide.OPPONENT
+				ball.bounces_player_side = 0
+				ball.bounces_opponent_side = 0
+				ball.is_serve = false
+				o_cd = 0.25
+				rs = RallyRules.on_shot_hit(rs, TableSpec.CourtSide.OPPONENT, o_res.quality)
+
+			max_rally_hits = maxi(max_rally_hits, rs.rally_hits)
+			rs = RallyRules.evaluate_ball_events(rs, ball, bres.events)
+			if rs.phase != RallyState.Phase.IN_RALLY:
+				total_rallies += 1
+				rs = RallyRules.prepare_next_point(rs)
+				break
+
+	_assert_true(not any_nan, "AI vs AI stress simulation must never produce NaN/Inf")
+	_assert_true(total_rallies >= 10, "At least 10 rallies must resolve cleanly without deadlock (got %d)" % total_rallies)
+	_assert_true(max_rally_hits >= 3, "AI vs AI rallies must sustain multi-hit exchanges (max_hits=%d)" % max_rally_hits)
+	_assert_true(rs.player_score + rs.opponent_score >= 8,
+		"Score must progress legitimately across simulated points (got %d-%d)" % [rs.player_score, rs.opponent_score])
+	return true
+
+
+func _test_rally_replay_buffer() -> bool:
+	var buf: RallyReplayBuffer = RallyReplayBuffer.new()
+	var p: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var o: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.OPPONENT)
+	var b: BallState = BallState.new()
+
+	for i: int in range(600):
+		b.position = Vector3(float(i) * 0.01, 0.90, 1.0 - float(i) * 0.005)
+		b.spin = Vector3(120.0, 0.0, 0.0)
+		p.position_xz = Vector2(float(i) * 0.002, 1.72)
+		buf.record_step(RallyReplayBuffer.SAMPLE_INTERVAL, b, p, &"fh_drive_topspin", o, &"idle_ready", -1.0)
+
+	_assert_true(buf.size() == RallyReplayBuffer.MAX_FRAMES, "Replay ring buffer must cap at MAX_FRAMES")
+	var dur: float = buf.duration_sec()
+	_assert_true(dur > 7.5 and dur < 8.1, "480 frames at 60Hz must span ~8.0s (got %.2f)" % dur)
+
+	var mid: Dictionary = buf.sample_at_time(dur * 0.5)
+	_assert_true(mid.has("ball_pos") and mid.has("player_action") and mid["player_action"] == &"fh_drive_topspin",
+		"Interpolated replay sample must preserve ball position and rig action")
+	var start_s: Dictionary = buf.sample_at_time(0.0)
+	var end_s: Dictionary = buf.sample_at_time(dur)
+	_assert_true((end_s["ball_pos"] as Vector3).x > (start_s["ball_pos"] as Vector3).x + 2.0,
+		"Replay timeline must advance monotonically from oldest to newest sample")
+	buf.clear()
+	_assert_true(buf.is_empty(), "clear() must empty replay buffer")
 	return true

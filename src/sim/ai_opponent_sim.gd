@@ -1,8 +1,8 @@
 class_name AiOpponentSim
 extends RefCounted
 
-const HOME_POS_XZ: Vector2 = Vector2(-0.12, -1.76)
-const INTERCEPT_Z_DEPTH: float = -1.52
+const HOME_DEPTH_Z: float = 1.76
+const INTERCEPT_DEPTH_Z: float = 1.52
 const SIDESTEP_TRIGGER_DIST: float = 0.62
 const DIVE_TRIGGER_DIST: float = 1.18
 
@@ -13,39 +13,58 @@ static func decide(
 	rally_hits: int,
 	difficulty: float = 0.75
 ) -> Dictionary:
-	var cmd: FootworkInput = FootworkInput.new()
-	cmd.aim_target_xz = Vector2(0.0, 0.90)
-
-	var ball_heading_to_ai: bool = (
-		ball.is_live
-		and ball.last_hit_by == TableSpec.CourtSide.PLAYER
-		and (ball.velocity.z < -0.5 or ball.position.z < 0.0)
+	var my_side: TableSpec.CourtSide = ai_state.side
+	var other_side: TableSpec.CourtSide = (
+		TableSpec.CourtSide.OPPONENT
+		if my_side == TableSpec.CourtSide.PLAYER
+		else TableSpec.CourtSide.PLAYER
+	)
+	var side_sign: float = 1.0 if my_side == TableSpec.CourtSide.PLAYER else -1.0
+	var out_dir_z: float = -side_sign
+	var my_bounces: int = (
+		ball.bounces_player_side
+		if my_side == TableSpec.CourtSide.PLAYER
+		else ball.bounces_opponent_side
+	)
+	var other_bounces: int = (
+		ball.bounces_opponent_side
+		if my_side == TableSpec.CourtSide.PLAYER
+		else ball.bounces_player_side
 	)
 
-	var target_pos_xz: Vector2 = HOME_POS_XZ
-	if ball_heading_to_ai:
-		target_pos_xz = _predict_intercept_xz(ball)
+	var cmd: FootworkInput = FootworkInput.new()
+	cmd.aim_target_xz = Vector2(0.0, out_dir_z * 0.90)
+
+	var ball_heading_to_me: bool = (
+		ball.is_live
+		and ball.last_hit_by == other_side
+		and (ball.velocity.z * side_sign > 0.5 or ball.position.z * side_sign > 0.0)
+	)
+
+	var target_pos_xz: Vector2 = Vector2(0.12 * side_sign, HOME_DEPTH_Z * side_sign)
+	if ball_heading_to_me:
+		target_pos_xz = _predict_intercept_xz(ball, side_sign, my_bounces, other_bounces)
 	var to_target: Vector2 = target_pos_xz - ai_state.position_xz
 	var dist: float = to_target.length()
 
 	if dist > 0.09:
 		cmd.move_dir_xz = to_target.normalized()
-		if ball_heading_to_ai and dist >= DIVE_TRIGGER_DIST and ball.position.z < -0.55 and ai_state.dive_cooldown <= 0.0:
+		if ball_heading_to_me and dist >= DIVE_TRIGGER_DIST and ball.position.z * side_sign > 0.55 and ai_state.dive_cooldown <= 0.0:
 			cmd.trigger_dive = true
-		elif ball_heading_to_ai and dist >= SIDESTEP_TRIGGER_DIST and ball.position.z < 0.25 and ai_state.sidestep_cooldown <= 0.0:
+		elif ball_heading_to_me and dist >= SIDESTEP_TRIGGER_DIST and ball.position.z * side_sign > -0.25 and ai_state.sidestep_cooldown <= 0.0:
 			cmd.trigger_sidestep = true
 
 	var should_strike: bool = false
 	var shot_req: ShotRequest = null
 	var reach_eval: StrikeReachEval = null
 
-	if ball_heading_to_ai and ball.bounces_opponent_side == 1 and ball.position.z <= -0.95:
+	if ball_heading_to_me and my_bounces == 1 and ball.position.z * side_sign >= 0.85:
 		reach_eval = PlayerFootworkSim.evaluate_contact(ai_state, ball.position)
-		var ball_near_strike_depth: bool = ball.position.z <= ai_state.position_xz.y + 0.68
+		var ball_near_strike_depth: bool = (ai_state.position_xz.y - ball.position.z) * side_sign <= 0.68
 		var falling_or_apex: bool = ball.velocity.y <= 0.65 or ball.position.y >= TableSpec.TABLE_HEIGHT + 0.28
 		if reach_eval.reachable and ball_near_strike_depth and falling_or_apex:
 			should_strike = true
-			shot_req = _build_return_request(ai_state, ball, reach_eval, rally_hits, difficulty)
+			shot_req = _build_return_request(ai_state, ball, reach_eval, rally_hits, difficulty, side_sign)
 
 	return {
 		"footwork_input": cmd,
@@ -55,16 +74,23 @@ static func decide(
 	}
 
 
-static func _predict_intercept_xz(ball: BallState) -> Vector2:
-	if ball.bounces_opponent_side >= 1:
-		var t_to_line: float = clampf((INTERCEPT_Z_DEPTH - ball.position.z) / minf(ball.velocity.z, -1.0), 0.0, 0.45)
+static func _predict_intercept_xz(
+	ball: BallState,
+	side_sign: float,
+	my_bounces: int,
+	other_bounces: int
+) -> Vector2:
+	if my_bounces >= 1:
+		var vz_toward: float = maxf(ball.velocity.z * side_sign, 1.0)
+		var depth_left: float = INTERCEPT_DEPTH_Z - ball.position.z * side_sign
+		var t_to_line: float = clampf(depth_left / vz_toward, 0.0, 0.45)
 		var est_x: float = clampf(ball.position.x + ball.velocity.x * t_to_line, -1.65, 1.65)
-		var est_z: float = clampf(ball.position.z + ball.velocity.z * t_to_line - 0.35, -2.55, -1.55)
-		return Vector2(est_x, est_z)
+		var est_depth: float = clampf(ball.position.z * side_sign + vz_toward * t_to_line + 0.35, 1.55, 2.55)
+		return Vector2(est_x, est_depth * side_sign)
 
 	var post_state: BallState = null
 	var land_xz: Vector2 = Vector2.ZERO
-	if ball.is_serve and ball.bounces_player_side == 0:
+	if ball.is_serve and other_bounces == 0:
 		var serve_sample: Dictionary = BallPhysics.simulate_serve_trajectory(ball, 1.8, TableSpec.FIXED_DT * 2.0)
 		post_state = serve_sample["final_state"] as BallState
 		land_xz = serve_sample["receiver_landing_xz"]
@@ -73,17 +99,19 @@ static func _predict_intercept_xz(ball: BallState) -> Vector2:
 		post_state = sample["final_state"] as BallState
 		land_xz = sample["landing_xz"]
 	var post_vx: float = post_state.velocity.x
-	var post_vz: float = minf(post_state.velocity.z, -1.5)
-	var lookahead: float = clampf((-1.45 - land_xz.y) / post_vz, 0.06, 0.32)
+	var post_vz_toward: float = maxf(post_state.velocity.z * side_sign, 1.5)
+	var lookahead: float = clampf((1.45 - land_xz.y * side_sign) / post_vz_toward, 0.06, 0.32)
 	var intercept_x: float = clampf(land_xz.x + post_vx * lookahead, -1.65, 1.65)
-	var intercept_z: float = clampf(land_xz.y + post_vz * lookahead - 0.38, -2.45, -1.55)
-	return Vector2(intercept_x, intercept_z)
+	var intercept_depth: float = clampf(land_xz.y * side_sign + post_vz_toward * lookahead + 0.38, 1.55, 2.45)
+	return Vector2(intercept_x, intercept_depth * side_sign)
 
 
 static func build_serve_request(ai_state: PlayerFootworkState, point_index: int, difficulty: float = 0.75) -> ShotRequest:
+	var side_sign: float = 1.0 if ai_state.side == TableSpec.CourtSide.PLAYER else -1.0
+	var out_dir_z: float = -side_sign
 	var req: ShotRequest = ShotRequest.new()
-	req.striker = TableSpec.CourtSide.OPPONENT
-	req.contact_position = Vector3(ai_state.position_xz.x - 0.14, TableSpec.TABLE_HEIGHT + 0.24, -1.48)
+	req.striker = ai_state.side
+	req.contact_position = Vector3(clampf(ai_state.position_xz.x + 0.14 * side_sign, -0.65, 0.65), TableSpec.TABLE_HEIGHT + 0.24, 1.48 * side_sign)
 	req.in_sweet_spot = true
 	req.balance = 1.0
 	var variant: int = posmod(point_index, 3)
@@ -91,24 +119,24 @@ static func build_serve_request(ai_state: PlayerFootworkState, point_index: int,
 		0:
 			req.mode = TableSpec.ShotMode.DRIVE
 			req.topspin_input = 0.20
-			req.sidespin_input = -0.90
+			req.sidespin_input = 0.90 * side_sign
 			req.stroke_speed = lerpf(0.60, 0.88, difficulty)
 			req.stroke_distance = 0.35
-			req.target_xz = Vector2(0.30, 0.62)
+			req.target_xz = Vector2(-0.30 * side_sign, out_dir_z * 0.62)
 		1:
 			req.mode = TableSpec.ShotMode.PUSH
 			req.topspin_input = -0.92
-			req.sidespin_input = 0.35
+			req.sidespin_input = -0.35 * side_sign
 			req.stroke_speed = lerpf(0.55, 0.85, difficulty)
 			req.stroke_distance = 0.18
-			req.target_xz = Vector2(-0.24, 0.52)
+			req.target_xz = Vector2(0.24 * side_sign, out_dir_z * 0.52)
 		_:
 			req.mode = TableSpec.ShotMode.DRIVE
 			req.topspin_input = 0.85
-			req.sidespin_input = 0.55
+			req.sidespin_input = -0.55 * side_sign
 			req.stroke_speed = lerpf(0.68, 0.94, difficulty)
 			req.stroke_distance = 0.88
-			req.target_xz = Vector2(0.38, 1.12)
+			req.target_xz = Vector2(-0.38 * side_sign, out_dir_z * 1.12)
 	return req
 
 
@@ -117,10 +145,12 @@ static func _build_return_request(
 	ball: BallState,
 	reach: StrikeReachEval,
 	rally_hits: int,
-	difficulty: float
+	difficulty: float,
+	side_sign: float
 ) -> ShotRequest:
+	var out_dir_z: float = -side_sign
 	var req: ShotRequest = ShotRequest.new()
-	req.striker = TableSpec.CourtSide.OPPONENT
+	req.striker = ai_state.side
 	req.contact_position = ball.position
 	req.incoming_velocity = ball.velocity
 	req.incoming_spin = ball.spin
@@ -129,10 +159,10 @@ static func _build_return_request(
 	req.sidestep_tilted = reach.sidestep_tilted
 
 	var aim_x: float = 0.44 if (rally_hits % 2 == 0) else -0.44
-	var aim_z: float = 0.96 if (rally_hits % 3 != 0) else 0.72
+	var aim_z: float = out_dir_z * (0.96 if (rally_hits % 3 != 0) else 0.72)
 	req.target_xz = Vector2(aim_x, aim_z)
 
-	var incoming_top: float = TableSpec.topspin_along_travel(ball.spin, -1.0)
+	var incoming_top: float = TableSpec.topspin_along_travel(ball.spin, side_sign)
 	var incoming_side: float = TableSpec.sidespin_right_rate(ball.spin)
 
 	if ball.position.y >= TableSpec.TABLE_HEIGHT + 0.38 and reach.effective_balance >= 0.65:
@@ -140,7 +170,7 @@ static func _build_return_request(
 		req.stroke_speed = lerpf(0.70, 0.92, difficulty)
 		req.topspin_input = 0.0
 		req.sidespin_input = 0.0
-	elif incoming_top < -120.0 and ball.position.z > -1.25:
+	elif incoming_top < -120.0 and ball.position.z * side_sign < 1.25:
 		req.mode = TableSpec.ShotMode.PUSH
 		req.topspin_input = -0.75
 		req.stroke_distance = 0.25 if (rally_hits % 3 == 0) else 0.80

@@ -54,10 +54,20 @@ static func solve(request: ShotRequest) -> ShotResult:
 	)
 
 	var aim_target_xz: Vector2 = _resolve_target_xz(request.target_xz, request.mode, clamped_dist, dir_z)
-	var launch_spin: Vector3 = profile["spin"]
-	var desired_speed: float = profile["speed"]
-	var min_clearance: float = profile["min_clearance"]
+	var rub: RubberProfile = request.rubber if request.rubber != null else RubberProfile.new()
+	var launch_spin: Vector3 = (profile["spin"] as Vector3) * rub.spin_mult
+	var desired_speed: float = float(profile["speed"]) * rub.speed_mult
+	var min_clearance: float = maxf(0.025, float(profile["min_clearance"]) + rub.net_clearance_bias)
 	result.spin_transfer_bonus = profile["spin_transfer_bonus"]
+
+	if (
+		rub.spin_reversal > 0.0
+		and (request.mode == TableSpec.ShotMode.CHOP or request.mode == TableSpec.ShotMode.PUSH)
+		and incoming_topspin > 60.0
+	):
+		var rev_backspin: float = -incoming_topspin * rub.spin_reversal
+		launch_spin += TableSpec.spin_for_travel_direction(rev_backspin, 0.0, dir_z)
+		result.spin_transfer_bonus += rub.spin_reversal * clampf(incoming_topspin / 360.0, 0.0, 0.45)
 
 	var clean_vel: Vector3 = _solve_clean_ballistic(
 		request.contact_position,
@@ -68,7 +78,7 @@ static func solve(request: ShotRequest) -> ShotResult:
 		dir_z
 	)
 
-	var timing_scale: float = 1.0
+	var timing_scale: float = rub.timing_window_mult
 	if request.in_sweet_spot:
 		timing_scale *= _SWEET_SPOT_WINDOW_MULT
 	if request.sidestep_tilted:
@@ -90,9 +100,9 @@ static func solve(request: ShotRequest) -> ShotResult:
 		request.in_sweet_spot,
 		absf(request.timing_error) <= clean_window
 	)
-	var backspin_mismatch: float = mismatch["backspin_mismatch"]
-	var topspin_mismatch: float = mismatch["topspin_mismatch"]
-	var sidespin_kick_x: float = mismatch["sidespin_kick_x"]
+	var backspin_mismatch: float = float(mismatch["backspin_mismatch"]) * rub.incoming_spin_sensitivity
+	var topspin_mismatch: float = float(mismatch["topspin_mismatch"]) * rub.incoming_spin_sensitivity
+	var sidespin_kick_x: float = float(mismatch["sidespin_kick_x"]) * rub.incoming_spin_sensitivity
 
 	var final_vel: Vector3 = clean_vel
 	var final_spin: Vector3 = launch_spin

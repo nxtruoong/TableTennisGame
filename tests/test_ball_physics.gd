@@ -27,6 +27,7 @@ func run_all() -> void:
 	_run_case("spin_continuation_pace_borrowing_and_varied_speed", _test_spin_continuation_pace_borrowing_and_varied_speed)
 	_run_case("net_cord_topspin_climbs_over_while_backspin_rebounds", _test_net_cord_spin_climb_vs_rebound)
 	_run_case("legal_serve_solver_own_side_then_receiver_side_and_spin_variants", _test_legal_serve_solver_variants)
+	_run_case("rubber_profiles_differentiate_spin_speed_and_spin_reversal", _test_rubber_profiles)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -751,4 +752,85 @@ func _test_legal_serve_solver_variants() -> bool:
 		_assert_true(err <= 0.08,
 			"%s must land within 8cm of target (err=%.3f m, target=%s, land=%s)" % [c["name"], err, str(req.target_xz), str(traj["receiver_landing_xz"])])
 
+	return true
+
+
+func _test_rubber_profiles() -> bool:
+	var tacky: RubberProfile = RubberProfile.create(RubberProfile.Archetype.TACKY_LOOPER)
+	var speed_p: RubberProfile = RubberProfile.create(RubberProfile.Archetype.SPEED_SMASHER)
+	var pips: RubberProfile = RubberProfile.create(RubberProfile.Archetype.LONG_PIPS_CHOPPER)
+	var all_round: RubberProfile = RubberProfile.create(RubberProfile.Archetype.ALL_ROUND)
+
+	var base_drive: ShotRequest = ShotRequest.new()
+	base_drive.contact_position = Vector3(0.0, 0.98, 1.15)
+	base_drive.target_xz = Vector2(0.0, -1.05)
+	base_drive.mode = TableSpec.ShotMode.DRIVE
+	base_drive.topspin_input = 0.95
+	base_drive.stroke_speed = 0.78
+	base_drive.rubber = all_round
+
+	var tacky_req: ShotRequest = ShotRequest.new()
+	tacky_req.contact_position = base_drive.contact_position
+	tacky_req.target_xz = base_drive.target_xz
+	tacky_req.mode = base_drive.mode
+	tacky_req.topspin_input = base_drive.topspin_input
+	tacky_req.stroke_speed = base_drive.stroke_speed
+	tacky_req.rubber = tacky
+
+	var speed_req: ShotRequest = ShotRequest.new()
+	speed_req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.44, 0.95)
+	speed_req.target_xz = base_drive.target_xz
+	speed_req.mode = TableSpec.ShotMode.FLAT_HIT
+	speed_req.stroke_speed = 0.85
+	speed_req.rubber = speed_p
+	var base_flat: ShotRequest = ShotRequest.new()
+	base_flat.contact_position = speed_req.contact_position
+	base_flat.target_xz = base_drive.target_xz
+	base_flat.mode = TableSpec.ShotMode.FLAT_HIT
+	base_flat.stroke_speed = 0.85
+	base_flat.rubber = all_round
+
+	var base_drive_res: ShotResult = ShotSolver.solve(base_drive)
+	var tacky_res: ShotResult = ShotSolver.solve(tacky_req)
+	var base_flat_res: ShotResult = ShotSolver.solve(base_flat)
+	var speed_res: ShotResult = ShotSolver.solve(speed_req)
+
+	_assert_true(tacky_res.launch_spin.length() > base_drive_res.launch_spin.length() * 1.18,
+		"Tacky Looper must generate significantly higher topspin than All-Round")
+	_assert_true(speed_res.launch_velocity.length() > base_flat_res.launch_velocity.length() + 0.8,
+		"Carbon Speed Smasher must launch faster flat shots than All-Round")
+
+	var chop_all: ShotRequest = ShotRequest.new()
+	chop_all.mode = TableSpec.ShotMode.CHOP
+	chop_all.topspin_input = -0.90
+	chop_all.stroke_speed = 0.72
+	chop_all.incoming_velocity = Vector3(0.0, -0.5, 11.5)
+	chop_all.incoming_spin = TableSpec.spin_for_travel_direction(340.0, 0.0, 1.0)
+	chop_all.rubber = all_round
+
+	var chop_pips: ShotRequest = ShotRequest.new()
+	chop_pips.mode = chop_all.mode
+	chop_pips.topspin_input = chop_all.topspin_input
+	chop_pips.stroke_speed = chop_all.stroke_speed
+	chop_pips.incoming_velocity = chop_all.incoming_velocity
+	chop_pips.incoming_spin = chop_all.incoming_spin
+	chop_pips.rubber = pips
+
+	var chop_all_res: ShotResult = ShotSolver.solve(chop_all)
+	var chop_pips_res: ShotResult = ShotSolver.solve(chop_pips)
+	_assert_true(chop_pips_res.launch_spin.length() > chop_all_res.launch_spin.length() * 1.25,
+		"Long-Pips Chopper must reverse heavy incoming topspin into extreme backspin (pips=%.0f, all=%.0f)" % [chop_pips_res.launch_spin.length(), chop_all_res.launch_spin.length()])
+
+	var side_hit_all: ShotRequest = ShotRequest.new()
+	side_hit_all.mode = TableSpec.ShotMode.FLAT_HIT
+	side_hit_all.incoming_velocity = Vector3(0.0, -0.3, 9.0)
+	side_hit_all.incoming_spin = TableSpec.spin_for_travel_direction(0.0, 260.0, 1.0)
+	side_hit_all.rubber = all_round
+	var side_hit_pips: ShotRequest = ShotRequest.new()
+	side_hit_pips.mode = side_hit_all.mode
+	side_hit_pips.incoming_velocity = side_hit_all.incoming_velocity
+	side_hit_pips.incoming_spin = side_hit_all.incoming_spin
+	side_hit_pips.rubber = pips
+	_assert_true(absf(ShotSolver.solve(side_hit_pips).incoming_spin_deflection.x) < absf(ShotSolver.solve(side_hit_all).incoming_spin_deflection.x) * 0.65,
+		"Long-Pips Chopper must be far less sensitive to incoming sidespin deflection")
 	return true

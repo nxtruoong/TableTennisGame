@@ -15,3 +15,4 @@ var timing_error: float = 0.0
 var in_sweet_spot: bool = false
 var sidestep_tilted: bool = false
 var balance: float = 1.0
+var rubber: RubberProfile = null
