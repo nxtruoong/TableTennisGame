@@ -212,6 +212,7 @@ func _input(event: InputEvent) -> void:
 		var ball_ready_in_zone: bool = (
 			_player_hit_cooldown <= 0.0
 			and _ball_state.is_live
+			and (not _is_match_mode() or _rally_state.phase == RallyState.Phase.IN_RALLY)
 			and _ball_state.last_hit_by == TableSpec.CourtSide.OPPONENT
 			and _ball_state.bounces_player_side == 1
 			and p_eval.reachable
@@ -254,8 +255,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_on_spin_button_pressed(spin_key, mb.position)
 				return
 			if (
-				mb.button_index == MOUSE_BUTTON_LEFT
-				and _court_mode == CourtMode.HUMAN_VS_AI
+				_court_mode == CourtMode.HUMAN_VS_AI
 				and _rally_state.phase == RallyState.Phase.WAITING_SERVE
 				and _rally_state.server == TableSpec.CourtSide.PLAYER
 				and not _serve_toss_active
@@ -510,6 +510,14 @@ func _process(delta: float) -> void:
 				_fire_ball_machine_feed()
 		_update_hud()
 	else:
+		var point_ended: bool = (
+			_rally_state.phase == RallyState.Phase.POINT_OVER
+			or _rally_state.phase == RallyState.Phase.GAME_OVER
+			or _rally_state.phase == RallyState.Phase.MATCH_OVER
+			or _rally_state.phase == RallyState.Phase.LET_SERVE
+		)
+		if point_ended and _point_reset_timer < 0.0:
+			_point_reset_timer = 0.0
 		if _point_reset_timer >= 0.0:
 			_point_reset_timer += delta
 			if _point_reset_timer >= _POINT_RESET_DELAY:
@@ -523,6 +531,10 @@ func _process(delta: float) -> void:
 					_reset_court_positions_for_serve()
 					if _rally_state.server == TableSpec.CourtSide.OPPONENT or _court_mode == CourtMode.AI_VS_AI:
 						_start_serve_toss(_rally_state.server)
+					else:
+						_last_player_shot_label = "YOUR SERVE! Move with WASD, Click or Enter to serve"
+						if _callouts != null:
+							_callouts.spawn("YOUR SERVE!", Vector3(_player_fw.position_xz.x, 1.32, _player_fw.position_xz.y), Color("#FFD54F"), 1.25, 1.35)
 		_update_hud()
 
 
@@ -725,14 +737,22 @@ func _step_ball_once() -> void:
 		if _post_bounce_timer < 0.0:
 			var missed_feed: bool = _ball_state.last_hit_by == TableSpec.CourtSide.OPPONENT and _ball_state.bounces_player_side >= 2
 			var landed_return: bool = _ball_state.last_hit_by == TableSpec.CourtSide.PLAYER and _ball_state.bounces_opponent_side >= 1
+			var hit_own_side: bool = _ball_state.last_hit_by == TableSpec.CourtSide.PLAYER and _ball_state.bounces_player_side >= 1
 			var dropped_out: bool = (
 				_ball_state.position.y < RallyRules.OUT_OF_PLAY_DROP_Y
 				and _ball_state.velocity.y <= 0.0
 				and not TableSpec.is_within_table_xz(_ball_state.position.x, _ball_state.position.z)
 			)
-			if missed_feed or landed_return or dropped_out or _ball_state.position.length() > 5.0 or not _ball_state.is_live:
+			var out_bounds: bool = absf(_ball_state.position.x) > RallyRules.OUT_OF_COURT_X or absf(_ball_state.position.z) > RallyRules.OUT_OF_COURT_Z
+			var settled_table: bool = (_ball_state.bounces_player_side + _ball_state.bounces_opponent_side) >= 1 and _ball_state.velocity.length() < RallyRules.SETTLED_BALL_SPEED
+			if missed_feed or landed_return or hit_own_side or dropped_out or out_bounds or settled_table or _ball_state.position.length() > 5.0 or not _ball_state.is_live:
 				_post_bounce_timer = 0.0
-	elif _post_bounce_timer < 0.0 and (_ball_state.position.length() > 5.0 or not _ball_state.is_live):
+	elif _post_bounce_timer < 0.0 and (
+		(_ball_state.bounces_player_side + _ball_state.bounces_opponent_side) >= 3
+		or absf(_ball_state.position.z) > RallyRules.OUT_OF_COURT_Z
+		or _ball_state.position.length() > 5.0
+		or not _ball_state.is_live
+	):
 		_post_bounce_timer = 0.0
 
 
@@ -1156,10 +1176,14 @@ func _commit_player_swing(mouse_pos: Vector2) -> void:
 
 	if _court_mode == CourtMode.SHOWCASE or _court_mode == CourtMode.AI_VS_AI:
 		return
+	if _is_match_mode() and _rally_state.phase != RallyState.Phase.IN_RALLY:
+		return
 
 	var p_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(_player_fw, _ball_state.position)
+	var rally_active: bool = (not _is_match_mode()) or _rally_state.phase == RallyState.Phase.IN_RALLY
 	if (
 		_player_hit_cooldown <= 0.0
+		and rally_active
 		and _ball_state.is_live
 		and _ball_state.last_hit_by == TableSpec.CourtSide.OPPONENT
 		and _ball_state.bounces_player_side == 1
@@ -2590,6 +2614,12 @@ func _update_hud() -> void:
 			if _is_match_mode() and _point_reset_timer >= 0.0
 			else ""
 		)
+		var phase_text: String = _rally_state.last_point_reason
+		if phase_text.is_empty():
+			if _rally_state.phase == RallyState.Phase.WAITING_SERVE:
+				phase_text = "YOUR SERVE (Click / Enter)" if _rally_state.server == TableSpec.CourtSide.PLAYER else "AI SERVING"
+			else:
+				phase_text = RallyState.Phase.keys()[_rally_state.phase]
 		var score_line: String = (
 			"%sScore %d-%d | Rally %d (Max %d) | Peak %.0f km/h / %.0f rps | Sweet %.0f%% | %s%s" % [
 				set_tag,
@@ -2600,18 +2630,8 @@ func _update_hud() -> void:
 				_rally_stats.max_speed_kmh(),
 				_rally_stats.max_spin_rps(),
 				_rally_stats.sweet_spot_percent(),
-				_rally_state.last_point_reason if not _rally_state.last_point_reason.is_empty() else RallyState.Phase.keys()[_rally_state.phase],
+				phase_text,
 				next_pt_tag,
-			]
-			if _is_match_mode()
-			else "Practice [X]: %s | Streak %d (Best %d, %s) | Peak %.0f km/h / %.0f rps | Sweet %.0f%%" % [
-				_last_preset_name,
-				_drill_manager.streak,
-				_drill_manager.best_streak,
-				_drill_manager.rating_label(),
-				_rally_stats.max_speed_kmh(),
-				_rally_stats.max_spin_rps(),
-				_rally_stats.sweet_spot_percent(),
 			]
 		)
 		var serve_names: Array[String] = ["Pendulum", "Short Backspin", "Fast Long"]

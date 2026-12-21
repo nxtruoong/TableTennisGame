@@ -236,6 +236,39 @@ func _test_rally_rules_immediate_drop_below_table_outside() -> bool:
 	var live_rs: RallyState = RallyRules.evaluate_ball_events(rs, low_save_ball, empty_events)
 	_assert_true(live_rs.phase == RallyState.Phase.IN_RALLY,
 		"Rising under-table save struck upward must remain IN_RALLY")
+
+	var past_court_ball: BallState = BallState.new()
+	past_court_ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	past_court_ball.bounces_opponent_side = 1
+	past_court_ball.position = Vector3(0.0, 1.10, -3.60)
+	past_court_ball.velocity = Vector3(0.0, 0.5, -4.0)
+	var past_rs: RallyState = RallyRules.evaluate_ball_events(rs, past_court_ball, empty_events)
+	_assert_true(past_rs.phase == RallyState.Phase.POINT_OVER and past_rs.last_point_winner == TableSpec.CourtSide.PLAYER,
+		"High winner passing court bounds must award point without waiting for floor hit")
+
+	var settled_ball: BallState = BallState.new()
+	settled_ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	settled_ball.bounces_opponent_side = 1
+	settled_ball.position = Vector3(0.0, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS, -0.45)
+	settled_ball.velocity = Vector3(0.0, 0.0, -0.05)
+	var settled_rs: RallyState = RallyRules.evaluate_ball_events(rs, settled_ball, empty_events)
+	_assert_true(settled_rs.phase == RallyState.Phase.POINT_OVER and settled_rs.last_point_winner == TableSpec.CourtSide.PLAYER,
+		"Ball settled on opponent table must award point without touching floor")
+
+	var ghost_ball: BallState = BallState.new()
+	ghost_ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	ghost_ball.bounces_opponent_side = 1
+	ghost_ball.bounces_player_side = 1
+	var ghost_ev: Array[CollisionEvent] = [
+		CollisionEvent.new(TableSpec.ContactType.TABLE_SURFACE, TableSpec.CourtSide.PLAYER, Vector3(0.0, 0.78, 0.25), 0.5)
+	]
+	var ghost_rs: RallyState = RallyRules.evaluate_ball_events(rs, ghost_ball, ghost_ev)
+	_assert_true(ghost_rs.phase == RallyState.Phase.POINT_OVER and ghost_rs.last_point_winner == TableSpec.CourtSide.PLAYER,
+		"Ghost backspin bouncing back over net after receiver bounce must award point to striker")
+
+	var next_pt_rs: RallyState = RallyRules.prepare_next_point(past_rs)
+	_assert_true(next_pt_rs.phase == RallyState.Phase.WAITING_SERVE and next_pt_rs.last_point_reason.is_empty(),
+		"prepare_next_point must enter WAITING_SERVE and clear previous last_point_reason")
 	return true
 
 

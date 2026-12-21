@@ -135,6 +135,18 @@ func sync_match(rally: RallyState, ai_style_name: String, mode_label: String, is
 	elif rally.phase == RallyState.Phase.LET_SERVE:
 		_status_label.text = "LET SERVE"
 		_status_label.modulate = Color("#FFD54F")
+	elif rally.phase == RallyState.Phase.POINT_OVER:
+		var p_won: bool = rally.last_point_winner == TableSpec.CourtSide.PLAYER
+		_status_label.text = "PLAYER POINT!" if p_won else "AI POINT!"
+		_status_label.modulate = Color("#4CE890") if p_won else Color("#FF6E5C")
+	elif rally.phase == RallyState.Phase.WAITING_SERVE:
+		var serve_str: String = "YOUR SERVE" if rally.server == TableSpec.CourtSide.PLAYER else "AI SERVING"
+		if rally.player_score >= 10 and rally.opponent_score >= 10:
+			_status_label.text = "DEUCE | %s" % serve_str
+			_status_label.modulate = Color("#FF6E5C")
+		else:
+			_status_label.text = serve_str
+			_status_label.modulate = Color("#FFD54F") if rally.server == TableSpec.CourtSide.PLAYER else Color("#66E0FF")
 	elif rally.player_score >= 10 and rally.opponent_score >= 10:
 		_status_label.text = "DEUCE | HITS: %d" % rally.rally_hits
 		_status_label.modulate = Color("#FF6E5C")

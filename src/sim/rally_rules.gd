@@ -8,6 +8,9 @@ const FOCUS_GAIN_SWEET: float = 0.22
 const FOCUS_GAIN_CLEAN: float = 0.11
 const FOCUS_GAIN_OTHER: float = 0.04
 const OUT_OF_PLAY_DROP_Y: float = TableSpec.TABLE_HEIGHT - 0.18
+const OUT_OF_COURT_X: float = 2.35
+const OUT_OF_COURT_Z: float = 3.45
+const SETTLED_BALL_SPEED: float = 0.15
 
 
 static func begin_rally(state: RallyState) -> RallyState:
@@ -73,6 +76,8 @@ static func evaluate_ball_events(state: RallyState, ball: BallState, events: Arr
 						return _award_point(state, striker, "Ace serve (double bounce)")
 			else:
 				if ev.side == striker:
+					if receiver_bounces >= 1:
+						return _award_point(state, striker, "Ghost spin back over net")
 					return _award_point(state, receiver, "Hit own side")
 				if ev.side == receiver and receiver_bounces >= 2:
 					return _award_point(state, striker, "Double bounce winner")
@@ -108,7 +113,12 @@ static func evaluate_ball_events(state: RallyState, ball: BallState, events: Arr
 			"Shot missed table"
 		)
 
-	if ball.position.length() > 5.2:
+	var past_court_bounds: bool = (
+		absf(ball.position.x) > OUT_OF_COURT_X
+		or absf(ball.position.z) > OUT_OF_COURT_Z
+		or ball.position.length() > 5.2
+	)
+	if past_court_bounds:
 		return _resolve_out_of_play(
 			state,
 			ball,
@@ -117,8 +127,28 @@ static func evaluate_ball_events(state: RallyState, ball: BallState, events: Arr
 			striker_bounces,
 			receiver_bounces,
 			"Serve fault: out long",
-			"Ball flew past receiver",
+			"Clean winner past receiver",
 			"Shot out long"
+		)
+
+	var settled_on_table: bool = (
+		events.is_empty()
+		and (striker_bounces + receiver_bounces) >= 1
+		and not (ball.is_serve and state.rally_hits == 1 and receiver_bounces == 0 and striker_bounces < 2)
+		and ball.position.y <= TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.015
+		and ball.velocity.length() < SETTLED_BALL_SPEED
+	)
+	if settled_on_table:
+		return _resolve_out_of_play(
+			state,
+			ball,
+			striker,
+			receiver,
+			striker_bounces,
+			receiver_bounces,
+			"Serve fault: ball stopped",
+			"Short spin winner",
+			"Shot stopped on own side"
 		)
 
 	return state.duplicate_state()
@@ -135,6 +165,7 @@ static func prepare_next_point(state: RallyState) -> RallyState:
 		next.server = next.game_first_server
 	next.phase = RallyState.Phase.WAITING_SERVE
 	next.rally_hits = 0
+	next.last_point_reason = ""
 	return next
 
 
