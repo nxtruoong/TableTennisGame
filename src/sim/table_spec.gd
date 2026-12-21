@@ -30,7 +30,7 @@ const FLOOR_RESTITUTION: float = 0.65
 
 const FIXED_DT: float = 1.0 / 240.0
 
-enum Side {
+enum CourtSide {
 	NONE,
 	PLAYER,
 	OPPONENT,
@@ -62,12 +62,12 @@ enum ShotQuality {
 }
 
 
-static func side_for_z(z: float) -> TableSpec.Side:
+static func side_for_z(z: float) -> CourtSide:
 	if z > 0.0:
-		return TableSpec.Side.PLAYER
+		return CourtSide.PLAYER
 	if z < 0.0:
-		return TableSpec.Side.OPPONENT
-	return TableSpec.Side.NONE
+		return CourtSide.OPPONENT
+	return CourtSide.NONE
 
 
 static func is_within_table_xz(x: float, z: float) -> bool:

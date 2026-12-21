@@ -16,7 +16,7 @@ const _DRAG_FACTOR: float = (
 
 static func solve(request: ShotRequest) -> ShotResult:
 	var result: ShotResult = ShotResult.new()
-	var dir_z: float = -1.0 if request.striker == TableSpec.Side.PLAYER else 1.0
+	var dir_z: float = -1.0 if request.striker == TableSpec.CourtSide.PLAYER else 1.0
 	var clamped_speed: float = clampf(request.stroke_speed, 0.1, 1.5)
 	var nominal_speed: float = clampf(request.stroke_speed, 0.1, 1.0)
 	var clamped_dist: float = clampf(request.stroke_distance, 0.0, 1.0)

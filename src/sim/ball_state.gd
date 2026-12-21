@@ -6,7 +6,7 @@ var velocity: Vector3 = Vector3.ZERO
 var spin: Vector3 = Vector3.ZERO
 var bounces_player_side: int = 0
 var bounces_opponent_side: int = 0
-var last_hit_by: TableSpec.Side = TableSpec.Side.NONE
+var last_hit_by: TableSpec.CourtSide = TableSpec.CourtSide.NONE
 var touched_net: bool = false
 var is_live: bool = true
 

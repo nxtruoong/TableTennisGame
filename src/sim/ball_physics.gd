@@ -95,7 +95,7 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 		match best_kind:
 			TableSpec.ContactType.NET_MESH:
 				var approach_sign: float = 1.0 if p0.z > 0.0 else -1.0
-				var net_side: TableSpec.Side = TableSpec.side_for_z(p0.z)
+				var net_side: TableSpec.CourtSide = TableSpec.side_for_z(p0.z)
 				next_state.touched_net = true
 				next_state.position = Vector3(best_pos.x, best_pos.y, approach_sign * 0.002)
 				next_state.velocity = Vector3(
@@ -108,7 +108,7 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 
 			TableSpec.ContactType.NET_CORD:
 				var approach_sign: float = 1.0 if p0.z > 0.0 else -1.0
-				var net_side: TableSpec.Side = TableSpec.side_for_z(p0.z)
+				var net_side: TableSpec.CourtSide = TableSpec.side_for_z(p0.z)
 				next_state.touched_net = true
 				if best_pos.y >= _NET_CORD_CENTER_Y:
 					var graze_span: float = maxf(_NET_CORD_TOP_Y - _NET_CORD_CENTER_Y, 0.001)
@@ -136,12 +136,12 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 				events.append(CollisionEvent.new(best_kind, net_side, best_pos, event_frac))
 
 			TableSpec.ContactType.TABLE_SURFACE, TableSpec.ContactType.TABLE_EDGE:
-				var hit_side: TableSpec.Side = TableSpec.side_for_z(best_pos.z)
-				if hit_side == TableSpec.Side.NONE:
+				var hit_side: TableSpec.CourtSide = TableSpec.side_for_z(best_pos.z)
+				if hit_side == TableSpec.CourtSide.NONE:
 					hit_side = TableSpec.side_for_z(p0.z)
-				if hit_side == TableSpec.Side.PLAYER:
+				if hit_side == TableSpec.CourtSide.PLAYER:
 					next_state.bounces_player_side += 1
-				elif hit_side == TableSpec.Side.OPPONENT:
+				elif hit_side == TableSpec.CourtSide.OPPONENT:
 					next_state.bounces_opponent_side += 1
 
 				var normal: Vector3 = Vector3.UP
@@ -157,7 +157,7 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 				events.append(CollisionEvent.new(best_kind, hit_side, best_pos, event_frac))
 
 			TableSpec.ContactType.FLOOR:
-				var floor_side: TableSpec.Side = TableSpec.side_for_z(best_pos.z)
+				var floor_side: TableSpec.CourtSide = TableSpec.side_for_z(best_pos.z)
 				next_state.is_live = false
 				if absf(hit_v.y) < 0.08:
 					next_state.position = best_pos
@@ -190,7 +190,7 @@ static func simulate_until_first_bounce(
 	var hit_net: bool = false
 	var net_contact_type: TableSpec.ContactType = TableSpec.ContactType.NONE
 	var bounced_on_table: bool = false
-	var bounced_side: TableSpec.Side = TableSpec.Side.NONE
+	var bounced_side: TableSpec.CourtSide = TableSpec.CourtSide.NONE
 	var landing_position: Vector3 = cur.position
 	var crossed_table_plane: bool = false
 	var table_plane_xz: Vector2 = Vector2(cur.position.x, cur.position.z)
@@ -257,7 +257,7 @@ static func simulate_until_first_bounce(
 				landing_position = ev.position
 				return {
 					"bounced_on_table": false,
-					"bounced_side": TableSpec.Side.NONE,
+					"bounced_side": TableSpec.CourtSide.NONE,
 					"landing_position": landing_position,
 					"landing_xz": Vector2(landing_position.x, landing_position.z),
 					"crossed_table_plane": crossed_table_plane,
@@ -277,7 +277,7 @@ static func simulate_until_first_bounce(
 
 	return {
 		"bounced_on_table": false,
-		"bounced_side": TableSpec.Side.NONE,
+		"bounced_side": TableSpec.CourtSide.NONE,
 		"landing_position": cur.position,
 		"landing_xz": Vector2(cur.position.x, cur.position.z),
 		"crossed_table_plane": crossed_table_plane,

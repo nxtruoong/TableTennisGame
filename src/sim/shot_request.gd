@@ -1,7 +1,7 @@
 class_name ShotRequest
 extends RefCounted
 
-var striker: TableSpec.Side = TableSpec.Side.PLAYER
+var striker: TableSpec.CourtSide = TableSpec.CourtSide.PLAYER
 var contact_position: Vector3 = Vector3(0.0, 0.9, 1.2)
 var incoming_velocity: Vector3 = Vector3.ZERO
 var incoming_spin: Vector3 = Vector3.ZERO

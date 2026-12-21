@@ -51,7 +51,7 @@ func _make_ball(pos: Vector3, vel: Vector3, spin: Vector3 = Vector3.ZERO) -> Bal
 	s.position = pos
 	s.velocity = vel
 	s.spin = spin
-	s.last_hit_by = TableSpec.Side.PLAYER
+	s.last_hit_by = TableSpec.CourtSide.PLAYER
 	return s
 
 
@@ -109,7 +109,7 @@ func _test_topspin_magnus_dip() -> bool:
 	var top_sample: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3(-240.0, 0.0, 0.0)))
 
 	_assert_true(top_sample["bounced_on_table"], "Topspin shot should bounce on table")
-	_assert_true(top_sample["bounced_side"] == TableSpec.Side.OPPONENT, "Topspin shot should land on opponent side")
+	_assert_true(top_sample["bounced_side"] == TableSpec.CourtSide.OPPONENT, "Topspin shot should land on opponent side")
 	var flat_z: float = flat_sample["table_plane_xz"].y
 	var top_z: float = top_sample["table_plane_xz"].y
 	_assert_true(top_z > flat_z + 0.12, "Topspin should dip and land closer to net (top_z=%.3f, flat_z=%.3f)" % [top_z, flat_z])
@@ -234,7 +234,7 @@ func _test_net_mesh_and_net_cord() -> bool:
 
 func _test_shot_solver_clean_drive_accuracy() -> bool:
 	var req: ShotRequest = ShotRequest.new()
-	req.striker = TableSpec.Side.PLAYER
+	req.striker = TableSpec.CourtSide.PLAYER
 	req.contact_position = Vector3(0.15, 0.96, 1.15)
 	req.target_xz = Vector2(-0.32, -0.95)
 	req.mode = TableSpec.ShotMode.DRIVE
@@ -252,13 +252,13 @@ func _test_shot_solver_clean_drive_accuracy() -> bool:
 	_assert_true(res.quality == TableSpec.ShotQuality.CLEAN, "Clean Drive should classify as CLEAN")
 	_assert_true(not flight["hit_net"] and flight["net_clearance"] > 0.02,
 		"Clean Drive should clear net (clearance=%.4f)" % flight["net_clearance"])
-	_assert_true(flight["bounced_on_table"] and flight["bounced_side"] == TableSpec.Side.OPPONENT,
+	_assert_true(flight["bounced_on_table"] and flight["bounced_side"] == TableSpec.CourtSide.OPPONENT,
 		"Clean Drive should bounce on opponent side")
 	var landing_err: float = (flight["landing_xz"] as Vector2).distance_to(req.target_xz)
 	_assert_true(landing_err <= 0.08, "Clean Drive should land within 0.08 m of target (err=%.4f)" % landing_err)
 
 	var opp_req: ShotRequest = ShotRequest.new()
-	opp_req.striker = TableSpec.Side.OPPONENT
+	opp_req.striker = TableSpec.CourtSide.OPPONENT
 	opp_req.contact_position = Vector3(-0.10, 0.95, -1.15)
 	opp_req.target_xz = Vector2(0.28, 0.92)
 	opp_req.mode = TableSpec.ShotMode.DRIVE
@@ -268,10 +268,10 @@ func _test_shot_solver_clean_drive_accuracy() -> bool:
 	opp_req.balance = 1.0
 	var opp_res: ShotResult = ShotSolver.solve(opp_req)
 	var opp_ball: BallState = _make_ball(opp_req.contact_position, opp_res.launch_velocity, opp_res.launch_spin)
-	opp_ball.last_hit_by = TableSpec.Side.OPPONENT
+	opp_ball.last_hit_by = TableSpec.CourtSide.OPPONENT
 	var opp_flight: Dictionary = BallPhysics.simulate_until_first_bounce(opp_ball)
 	var opp_err: float = (opp_flight["landing_xz"] as Vector2).distance_to(opp_req.target_xz)
-	_assert_true(opp_flight["bounced_on_table"] and opp_flight["bounced_side"] == TableSpec.Side.PLAYER,
+	_assert_true(opp_flight["bounced_on_table"] and opp_flight["bounced_side"] == TableSpec.CourtSide.PLAYER,
 		"Opponent Drive should bounce on player side")
 	_assert_true(opp_err <= 0.08, "Opponent Drive should land within 0.08 m of target (err=%.4f)" % opp_err)
 	return true
@@ -279,7 +279,7 @@ func _test_shot_solver_clean_drive_accuracy() -> bool:
 
 func _test_shot_solver_short_vs_long_push() -> bool:
 	var short_req: ShotRequest = ShotRequest.new()
-	short_req.striker = TableSpec.Side.PLAYER
+	short_req.striker = TableSpec.CourtSide.PLAYER
 	short_req.contact_position = Vector3(0.0, 0.92, 0.95)
 	short_req.target_xz = Vector2(0.05, -0.80)
 	short_req.mode = TableSpec.ShotMode.PUSH
@@ -318,8 +318,8 @@ func _test_shot_solver_short_vs_long_push() -> bool:
 	var short_flight: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(short_req.contact_position, short_res.launch_velocity, short_res.launch_spin))
 	var long_flight: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(long_req.contact_position, long_res.launch_velocity, long_res.launch_spin))
 
-	_assert_true(short_flight["bounced_on_table"] and short_flight["bounced_side"] == TableSpec.Side.OPPONENT, "Short Push should land on opponent table")
-	_assert_true(long_flight["bounced_on_table"] and long_flight["bounced_side"] == TableSpec.Side.OPPONENT, "Long Push should land on opponent table")
+	_assert_true(short_flight["bounced_on_table"] and short_flight["bounced_side"] == TableSpec.CourtSide.OPPONENT, "Short Push should land on opponent table")
+	_assert_true(long_flight["bounced_on_table"] and long_flight["bounced_side"] == TableSpec.CourtSide.OPPONENT, "Long Push should land on opponent table")
 
 	var short_depth: float = absf((short_flight["landing_xz"] as Vector2).y)
 	var long_depth: float = absf((long_flight["landing_xz"] as Vector2).y)
@@ -429,7 +429,7 @@ func _test_shot_solver_error_physics_and_smash() -> bool:
 	_assert_true(off_err > bal_err + 0.18, "Low balance should degrade accuracy (off_err=%.3f, bal_err=%.3f)" % [off_err, bal_err])
 
 	var mismatch_req: ShotRequest = ShotRequest.new()
-	mismatch_req.striker = TableSpec.Side.PLAYER
+	mismatch_req.striker = TableSpec.CourtSide.PLAYER
 	mismatch_req.contact_position = Vector3(0.0, 0.94, 1.10)
 	mismatch_req.incoming_velocity = Vector3(0.0, -0.5, 7.5)
 	mismatch_req.incoming_spin = TableSpec.spin_for_travel_direction(-260.0, 0.0, 1.0)
