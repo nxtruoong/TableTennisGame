@@ -80,10 +80,10 @@ func _ensure_initialized() -> void:
 		})
 
 
-func update_ball_shadow(ball_pos: Vector3, is_visible: bool = true) -> void:
+func update_ball_shadow(ball_pos: Vector3, show_shadow: bool = true) -> void:
 	_ensure_initialized()
-	_shadow_disc.visible = is_visible
-	if not is_visible:
+	_shadow_disc.visible = show_shadow
+	if not show_shadow:
 		return
 
 	var over_table: bool = TableSpec.is_within_table_xz(ball_pos.x, ball_pos.z) and ball_pos.y >= TableSpec.TABLE_HEIGHT - 0.01

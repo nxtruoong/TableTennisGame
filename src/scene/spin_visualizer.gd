@@ -30,7 +30,6 @@ var _camera_index: int = 0
 var _current_preset: int = 1
 var _post_bounce_timer: float = -1.0
 var _point_reset_timer: float = -1.0
-var _machine_feed_timer: float = 0.0
 var _machine_feed_count: int = 0
 var _active_shot_dir_z: float = -1.0
 var _last_request: ShotRequest = null

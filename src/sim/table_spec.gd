@@ -85,12 +85,12 @@ static func is_on_table_edge(x: float, z: float) -> bool:
 
 
 static func spin_for_travel_direction(
-	topspin_rate: float,
-	sidespin_right_rate: float,
+	topspin_rads: float,
+	sidespin_right_rads: float,
 	dir_z: float,
-	corkscrew_right_rate: float = 0.0
+	corkscrew_right_rads: float = 0.0
 ) -> Vector3:
-	return Vector3(dir_z * topspin_rate, -sidespin_right_rate, -corkscrew_right_rate)
+	return Vector3(dir_z * topspin_rads, -sidespin_right_rads, -corkscrew_right_rads)
 
 
 static func topspin_along_travel(spin: Vector3, dir_z: float) -> float:
