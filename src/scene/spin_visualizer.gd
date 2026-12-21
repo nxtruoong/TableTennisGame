@@ -54,8 +54,12 @@ var _stroke_charge_active: bool = false
 var _stroke_charge_mode: TableSpec.ShotMode = TableSpec.ShotMode.DRIVE
 var _stroke_charge_time: float = 0.0
 var _stroke_start_mouse: Vector2 = Vector2.ZERO
+var _stroke_prev_mouse: Vector2 = Vector2.ZERO
+var _stroke_peak_swipe_speed: float = 0.0
 var _stroke_topspin_bias: float = 0.85
 var _stroke_sidespin_bias: float = 0.0
+var _drill_manager: DrillManager = DrillManager.new()
+var _aura_spin_phase: float = 0.0
 var _queued_sidestep: bool = false
 var _queued_sidestep_dir: Vector2 = Vector2.ZERO
 var _queued_dive: bool = false
@@ -138,7 +142,13 @@ func _ready() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and _court_mode != CourtMode.SHOWCASE:
-		_update_mouse_aim((event as InputEventMouseMotion).position)
+		var mm: InputEventMouseMotion = event as InputEventMouseMotion
+		_update_mouse_aim(mm.position)
+		if _stroke_charge_active:
+			var vp_sz: Vector2 = get_viewport().get_visible_rect().size
+			var step_norm: float = (mm.position - _stroke_prev_mouse).length() / maxf(vp_sz.y, 1.0)
+			_stroke_peak_swipe_speed = maxf(_stroke_peak_swipe_speed, step_norm * 45.0)
+			_stroke_prev_mouse = mm.position
 		return
 
 	if event is InputEventMouseButton and _court_mode != CourtMode.SHOWCASE:
@@ -295,6 +305,11 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _court_mode == CourtMode.AI_MATCH:
 				_ai_rubber_index = (_ai_rubber_index + 1) % 4
 				_update_hud()
+		KEY_X:
+			if _court_mode == CourtMode.BALL_MACHINE:
+				_drill_manager.cycle_drill()
+				_fire_ball_machine_feed()
+				_update_hud()
 		KEY_L:
 			_show_zero_spin_ref = not _show_zero_spin_ref
 			if _zero_spin_node != null:
@@ -369,6 +384,8 @@ func _process(delta: float) -> void:
 		if _post_bounce_timer >= 0.0:
 			_post_bounce_timer += delta
 			if _post_bounce_timer >= _MACHINE_FEED_DELAY:
+				if _ball_state.last_hit_by == TableSpec.CourtSide.OPPONENT:
+					_drill_manager.record_miss()
 				_fire_ball_machine_feed()
 		_update_hud()
 	else:
@@ -768,68 +785,74 @@ func _fire_ball_machine_feed() -> void:
 	_trail_points.clear()
 
 	var req: ShotRequest = ShotRequest.new()
-	req.striker = TableSpec.CourtSide.OPPONENT
-	req.contact_position = Vector3(0.0, 1.02, -1.32)
-	var side_x: float = 0.52 if (_machine_feed_count % 2 == 0) else -0.52
-	req.target_xz = Vector2(side_x, 0.96)
-	req.balance = 1.0
-	req.timing_error = 0.0
+	if _drill_manager.active_drill != DrillManager.DrillType.FREE_FEED:
+		var feed_data: Dictionary = _drill_manager.next_feed_request()
+		req = feed_data["request"] as ShotRequest
+		_last_preset_name = "%s | %s" % [DrillManager.drill_name(_drill_manager.active_drill), String(feed_data["cue"])]
+	else:
+		req.striker = TableSpec.CourtSide.OPPONENT
+		req.contact_position = Vector3(0.0, 1.02, -1.32)
+		var side_x: float = 0.52 if (_machine_feed_count % 2 == 0) else -0.52
+		req.target_xz = Vector2(side_x, 0.96)
+		req.balance = 1.0
+		req.timing_error = 0.0
 
-	match _current_preset:
-		1:
-			_last_preset_name = "Feed 1: Heavy Topspin Loop"
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.95
-			req.stroke_speed = 0.68
-		2:
-			_last_preset_name = "Feed 2: Heavy Backspin Chop"
-			req.mode = TableSpec.ShotMode.CHOP
-			req.topspin_input = -1.0
-			req.stroke_speed = 0.72
-		3:
-			_last_preset_name = "Feed 3: Right Sidespin Curve"
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.20
-			req.sidespin_input = 1.0
-			req.stroke_speed = 0.66
-		4:
-			_last_preset_name = "Feed 4: Left Sidespin Curve"
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.20
-			req.sidespin_input = -1.0
-			req.stroke_speed = 0.66
-		5:
-			_last_preset_name = "Feed 5: Wide Angle Footwork Drill"
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.75
-			req.sidespin_input = 0.85 if side_x > 0.0 else -0.85
-			req.target_xz = Vector2(0.66 if side_x > 0.0 else -0.66, 0.88)
-			req.stroke_speed = 0.74
-		6:
-			_last_preset_name = "Feed 6: Short Net Push"
-			req.mode = TableSpec.ShotMode.PUSH
-			req.topspin_input = -0.85
-			req.stroke_distance = 0.20
-			req.stroke_speed = 0.70
-		7:
-			_last_preset_name = "Feed 7: Deep Backspin Push"
-			req.mode = TableSpec.ShotMode.PUSH
-			req.topspin_input = -0.85
-			req.stroke_distance = 0.88
-			req.stroke_speed = 0.74
-		8:
-			_last_preset_name = "Feed 8: High Pop-Up (Smash Drill!)"
-			req.mode = TableSpec.ShotMode.CHOP
-			req.topspin_input = -0.20
-			req.stroke_speed = 0.35
-			req.target_xz = Vector2(0.15 * signf(side_x), 0.72)
-		_:
-			_last_preset_name = "Feed 9: Fast Flat Counter"
-			req.mode = TableSpec.ShotMode.FLAT_HIT
-			req.stroke_speed = 0.72
+		match _current_preset:
+			1:
+				_last_preset_name = "Feed 1: Heavy Topspin Loop"
+				req.mode = TableSpec.ShotMode.DRIVE
+				req.topspin_input = 0.95
+				req.stroke_speed = 0.68
+			2:
+				_last_preset_name = "Feed 2: Heavy Backspin Chop"
+				req.mode = TableSpec.ShotMode.CHOP
+				req.topspin_input = -1.0
+				req.stroke_speed = 0.72
+			3:
+				_last_preset_name = "Feed 3: Right Sidespin Curve"
+				req.mode = TableSpec.ShotMode.DRIVE
+				req.topspin_input = 0.20
+				req.sidespin_input = 1.0
+				req.stroke_speed = 0.66
+			4:
+				_last_preset_name = "Feed 4: Left Sidespin Curve"
+				req.mode = TableSpec.ShotMode.DRIVE
+				req.topspin_input = 0.20
+				req.sidespin_input = -1.0
+				req.stroke_speed = 0.66
+			5:
+				_last_preset_name = "Feed 5: Wide Angle Footwork Drill"
+				req.mode = TableSpec.ShotMode.DRIVE
+				req.topspin_input = 0.75
+				req.sidespin_input = 0.85 if side_x > 0.0 else -0.85
+				req.target_xz = Vector2(0.66 if side_x > 0.0 else -0.66, 0.88)
+				req.stroke_speed = 0.74
+			6:
+				_last_preset_name = "Feed 6: Short Net Push"
+				req.mode = TableSpec.ShotMode.PUSH
+				req.topspin_input = -0.85
+				req.stroke_distance = 0.20
+				req.stroke_speed = 0.70
+			7:
+				_last_preset_name = "Feed 7: Deep Backspin Push"
+				req.mode = TableSpec.ShotMode.PUSH
+				req.topspin_input = -0.85
+				req.stroke_distance = 0.88
+				req.stroke_speed = 0.74
+			8:
+				_last_preset_name = "Feed 8: High Pop-Up (Smash Drill!)"
+				req.mode = TableSpec.ShotMode.CHOP
+				req.topspin_input = -0.20
+				req.stroke_speed = 0.35
+				req.target_xz = Vector2(0.15 * signf(side_x), 0.72)
+			_:
+				_last_preset_name = "Feed 9: Fast Flat Counter"
+				req.mode = TableSpec.ShotMode.FLAT_HIT
+				req.stroke_speed = 0.72
 
 	var res: ShotResult = ShotSolver.solve(req)
 	_apply_shot_to_ball(req, res, TableSpec.CourtSide.OPPONENT)
+	_queued_split_step = true
 	if _opp_rig != null:
 		_opp_rig.play_shot(req, res, false)
 
@@ -839,6 +862,8 @@ func _begin_stroke_charge(mode: TableSpec.ShotMode, top_bias: float, side_bias: 
 	_stroke_charge_mode = mode
 	_stroke_charge_time = 0.0
 	_stroke_start_mouse = mouse_pos
+	_stroke_prev_mouse = mouse_pos
+	_stroke_peak_swipe_speed = 0.0
 	_stroke_topspin_bias = top_bias
 	_stroke_sidespin_bias = side_bias
 
@@ -857,22 +882,16 @@ func _execute_player_strike(p_eval: StrikeReachEval, mouse_pos: Vector2) -> void
 	_player_hit_cooldown = 0.26
 
 	var vp_size: Vector2 = get_viewport().get_visible_rect().size
-	var vp_h: float = maxf(vp_size.y, 1.0)
-	var vp_w: float = maxf(vp_size.x, 1.0)
-	var dy_up: float = _stroke_start_mouse.y - mouse_pos.y
-	var dx_right: float = mouse_pos.x - _stroke_start_mouse.x
-	var stroke_travel: float = clampf(absf(dy_up) / (vp_h * 0.24), 0.14, 1.0)
-	var swipe_boost: float = clampf(Vector2(dx_right / vp_w, dy_up / vp_h).length() * 2.2, 0.0, 0.55)
-	var stroke_spd: float = clampf(0.42 + _stroke_charge_time * 1.15 + swipe_boost, 0.30, 1.24)
-
-	var resolved_mode: TableSpec.ShotMode = _stroke_charge_mode
-	var resolved_top: float = _stroke_topspin_bias
-	var resolved_side: float = _stroke_sidespin_bias
-	if _stroke_charge_mode == TableSpec.ShotMode.DRIVE and dy_up < -44.0:
-		resolved_mode = TableSpec.ShotMode.CHOP
-		resolved_top = -0.95
-	elif absf(dx_right) > 28.0:
-		resolved_side = clampf(resolved_side + clampf(dx_right / (vp_w * 0.14), -0.85, 0.85), -1.0, 1.0)
+	var gesture: Dictionary = StrokeGestureSolver.solve_gesture(
+		_stroke_charge_mode,
+		_stroke_topspin_bias,
+		_stroke_sidespin_bias,
+		_stroke_start_mouse,
+		mouse_pos,
+		vp_size,
+		_stroke_charge_time,
+		_stroke_peak_swipe_speed
+	)
 
 	var req: ShotRequest = ShotRequest.new()
 	req.striker = TableSpec.CourtSide.PLAYER
@@ -880,23 +899,24 @@ func _execute_player_strike(p_eval: StrikeReachEval, mouse_pos: Vector2) -> void
 	req.incoming_velocity = _ball_state.velocity
 	req.incoming_spin = _ball_state.spin
 	req.target_xz = _aim_target_xz
-	req.mode = resolved_mode
-	req.topspin_input = resolved_top
-	req.sidespin_input = resolved_side
-	req.stroke_speed = stroke_spd
-	req.stroke_distance = stroke_travel
+	req.mode = gesture["mode"]
+	req.topspin_input = float(gesture["topspin_input"])
+	req.sidespin_input = float(gesture["sidespin_input"])
+	req.stroke_speed = float(gesture["stroke_speed"])
+	req.stroke_distance = float(gesture["stroke_distance"])
 	req.in_sweet_spot = p_eval.in_sweet_spot
 	req.sidestep_tilted = p_eval.sidestep_tilted
 	req.balance = p_eval.effective_balance
 	req.rubber = _active_rubber()
-	var optimal_z: float = _player_fw.position_xz.y - 0.50
-	req.timing_error = clampf((_ball_state.position.z - optimal_z) * 0.22, -0.35, 0.35)
+	req.timing_error = StrokeGestureSolver.compute_timing_error(_ball_state.position.z, _player_fw.position_xz.y, TableSpec.CourtSide.PLAYER)
 
 	var res: ShotResult = ShotSolver.solve(req)
 	_player_fw = PlayerFootworkSim.apply_contact_result(_player_fw, p_eval)
 	_apply_shot_to_ball(req, res, TableSpec.CourtSide.PLAYER)
 	if _court_mode == CourtMode.AI_MATCH:
 		_rally_state = RallyRules.on_shot_hit(_rally_state, TableSpec.CourtSide.PLAYER, res.quality)
+	elif _court_mode == CourtMode.BALL_MACHINE:
+		_drill_manager.record_return(res.quality)
 	_rally_stats.record_shot(TableSpec.CourtSide.PLAYER, res, _rally_state.rally_hits)
 
 	if res.is_smash or (res.quality == TableSpec.ShotQuality.SWEET_SPOT and res.launch_velocity.length() > 13.5):
@@ -1004,11 +1024,13 @@ func _sync_ball_visuals(visual_dt: float) -> void:
 	var aura_scale: float = 1.0 + 0.45 * SpinAura.spin_intensity(_ball_state.spin)
 	_aura_ring.scale = Vector3.ONE * aura_scale
 	if spin_rate > 12.0:
+		_aura_spin_phase = fmod(_aura_spin_phase + spin_rate * visual_dt * 0.18, TAU)
 		var spin_axis: Vector3 = _ball_state.spin / spin_rate
 		var ref_vec: Vector3 = Vector3.FORWARD if absf(spin_axis.dot(Vector3.UP)) > 0.92 else Vector3.UP
 		var tangent_x: Vector3 = ref_vec.cross(spin_axis).normalized()
 		var tangent_z: Vector3 = spin_axis.cross(tangent_x).normalized()
-		_aura_ring.basis = Basis(tangent_x, spin_axis, tangent_z).scaled(Vector3.ONE * aura_scale)
+		var spin_rot: Basis = Basis(spin_axis, _aura_spin_phase)
+		_aura_ring.basis = (spin_rot * Basis(tangent_x, spin_axis, tangent_z)).scaled(Vector3.ONE * aura_scale)
 	elif _camera != null:
 		var to_cam: Vector3 = _camera.global_position - _aura_ring.global_position
 		if to_cam.length_squared() > 0.0001:
@@ -1238,101 +1260,11 @@ func _rebuild_trail(mesh: ImmediateMesh, points: Array[Vector3]) -> void:
 
 
 func _build_environment() -> void:
-	var env: Environment = Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#121722")
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#8FA4C2")
-	env.ambient_light_energy = 0.55
-
-	var world_env: WorldEnvironment = WorldEnvironment.new()
-	world_env.environment = env
-	add_child(world_env)
-
-	var key_light: DirectionalLight3D = DirectionalLight3D.new()
-	key_light.rotation_degrees = Vector3(-58.0, 28.0, 0.0)
-	key_light.light_energy = 1.45
-	key_light.shadow_enabled = true
-	add_child(key_light)
-
-	var rim_light: OmniLight3D = OmniLight3D.new()
-	rim_light.position = Vector3(0.0, 2.8, 0.0)
-	rim_light.omni_range = 8.0
-	rim_light.light_energy = 0.9
-	add_child(rim_light)
+	CourtArenaBuilder.build_environment(self)
 
 
 func _build_court() -> void:
-	var floor_mesh: MeshInstance3D = _make_box(
-		Vector3(10.0, 0.05, 12.0),
-		Vector3(0.0, -0.025, 0.0),
-		Color("#252B36")
-	)
-	add_child(floor_mesh)
-
-	var top_thickness: float = 0.04
-	var table_top: MeshInstance3D = _make_box(
-		Vector3(TableSpec.TABLE_WIDTH, top_thickness, TableSpec.TABLE_LENGTH),
-		Vector3(0.0, TableSpec.TABLE_HEIGHT - top_thickness * 0.5, 0.0),
-		Color("#133C7A")
-	)
-	add_child(table_top)
-
-	var line_y: float = TableSpec.TABLE_HEIGHT + 0.0015
-	var line_w: float = 0.02
-	add_child(_make_box(Vector3(TableSpec.TABLE_WIDTH, 0.002, line_w), Vector3(0.0, line_y, TableSpec.HALF_LENGTH - line_w * 0.5), Color.WHITE))
-	add_child(_make_box(Vector3(TableSpec.TABLE_WIDTH, 0.002, line_w), Vector3(0.0, line_y, -TableSpec.HALF_LENGTH + line_w * 0.5), Color.WHITE))
-	add_child(_make_box(Vector3(line_w, 0.002, TableSpec.TABLE_LENGTH), Vector3(TableSpec.HALF_WIDTH - line_w * 0.5, line_y, 0.0), Color.WHITE))
-	add_child(_make_box(Vector3(line_w, 0.002, TableSpec.TABLE_LENGTH), Vector3(-TableSpec.HALF_WIDTH + line_w * 0.5, line_y, 0.0), Color.WHITE))
-	add_child(_make_box(Vector3(0.006, 0.002, TableSpec.TABLE_LENGTH), Vector3(0.0, line_y, 0.0), Color(0.95, 0.95, 0.95)))
-
-	var leg_h: float = TableSpec.TABLE_HEIGHT - top_thickness
-	for sx: float in [-1.0, 1.0]:
-		for sz: float in [-1.0, 1.0]:
-			add_child(_make_box(
-				Vector3(0.06, leg_h, 0.06),
-				Vector3(sx * (TableSpec.HALF_WIDTH - 0.14), leg_h * 0.5, sz * (TableSpec.HALF_LENGTH - 0.22)),
-				Color("#1B1F27")
-			))
-
-	_net_visual_root = Node3D.new()
-	_net_visual_root.name = "NetVisualRoot"
-	add_child(_net_visual_root)
-
-	var net_mat: StandardMaterial3D = StandardMaterial3D.new()
-	net_mat.albedo_color = Color(0.08, 0.10, 0.14, 0.65)
-	net_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	var net_mesh: MeshInstance3D = MeshInstance3D.new()
-	var net_box: BoxMesh = BoxMesh.new()
-	net_box.size = Vector3(TableSpec.NET_HALF_WIDTH * 2.0, TableSpec.NET_HEIGHT - 0.015, 0.006)
-	net_mesh.mesh = net_box
-	net_mesh.material_override = net_mat
-	net_mesh.position = Vector3(0.0, TableSpec.TABLE_HEIGHT + (TableSpec.NET_HEIGHT - 0.015) * 0.5, 0.0)
-	_net_visual_root.add_child(net_mesh)
-
-	_net_visual_root.add_child(_make_box(
-		Vector3(TableSpec.NET_HALF_WIDTH * 2.0, 0.015, 0.010),
-		Vector3(0.0, TableSpec.NET_TOP_Y - 0.0075, 0.0),
-		Color("#F5F7FA")
-	))
-
-	for sx: float in [-1.0, 1.0]:
-		add_child(_make_box(
-			Vector3(0.025, TableSpec.NET_HEIGHT + 0.02, 0.025),
-			Vector3(sx * TableSpec.NET_HALF_WIDTH, TableSpec.TABLE_HEIGHT + TableSpec.NET_HEIGHT * 0.5, 0.0),
-			Color("#3A4252")
-		))
-
-	var barrier_col: Color = Color("#16233A")
-	var trim_col: Color = Color("#D63C42")
-	for sx: float in [-1.0, 1.0]:
-		add_child(_make_box(Vector3(0.08, 0.72, 7.6), Vector3(sx * 3.25, 0.36, 0.0), barrier_col))
-		add_child(_make_box(Vector3(0.09, 0.05, 7.6), Vector3(sx * 3.25, 0.73, 0.0), trim_col))
-	for sz: float in [-1.0, 1.0]:
-		add_child(_make_box(Vector3(6.58, 0.72, 0.08), Vector3(0.0, 0.36, sz * 3.84), barrier_col))
-		add_child(_make_box(Vector3(6.58, 0.05, 0.09), Vector3(0.0, 0.73, sz * 3.84), trim_col))
-	add_child(_make_box(Vector3(4.30, 0.003, 0.03), Vector3(0.0, 0.002, 3.25), Color(0.75, 0.78, 0.85, 0.35)))
-	add_child(_make_box(Vector3(4.30, 0.003, 0.03), Vector3(0.0, 0.002, -3.25), Color(0.75, 0.78, 0.85, 0.35)))
+	_net_visual_root = CourtArenaBuilder.build_court(self)
 
 
 func _build_players() -> void:
@@ -1466,6 +1398,18 @@ func _build_ball_and_trails() -> void:
 	_aura_ring.material_override = _aura_material
 	_ball_root.add_child(_aura_ring)
 
+	var bead_mesh: SphereMesh = SphereMesh.new()
+	bead_mesh.radius = TableSpec.BALL_RADIUS * 0.22
+	bead_mesh.height = TableSpec.BALL_RADIUS * 0.44
+	var bead_r: float = TableSpec.BALL_RADIUS * 1.56
+	for bi: int in range(4):
+		var ang: float = float(bi) * PI * 0.5
+		var bead: MeshInstance3D = MeshInstance3D.new()
+		bead.mesh = bead_mesh
+		bead.material_override = _aura_material
+		bead.position = Vector3(cos(ang) * bead_r, 0.0, sin(ang) * bead_r)
+		_aura_ring.add_child(bead)
+
 	_trail_mesh = ImmediateMesh.new()
 	_trail_material = StandardMaterial3D.new()
 	_trail_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -1582,8 +1526,11 @@ func _update_hud() -> void:
 				_rally_state.last_point_reason if not _rally_state.last_point_reason.is_empty() else RallyState.Phase.keys()[_rally_state.phase],
 			]
 			if _court_mode == CourtMode.AI_MATCH
-			else "Ball Machine: %s | Peak: %.0f km/h / %.0f rev/s | Sweet: %.0f%% (1-9 switch, R feed)" % [
+			else "Drill [X]: %s | Streak: %d (Best %d, %s) | Peak: %.0f km/h / %.0f rev/s | Sweet: %.0f%%" % [
 				_last_preset_name,
+				_drill_manager.streak,
+				_drill_manager.best_streak,
+				_drill_manager.rating_label(),
 				_rally_stats.max_speed_kmh(),
 				_rally_stats.max_spin_rps(),
 				_rally_stats.sweet_spot_percent(),
@@ -1680,18 +1627,6 @@ func _update_hud() -> void:
 		"Shots: [1] Power Drive  [2] Chop  [3] R-Hook Kick  [4] L-Hook Kick  [5] Slow Spinny Loop",
 		"       [6] Ghost Push  [7] Long Push  [8] Kill Smash  [9] Off-Balance Pop-Up  [R] Replay",
 	])
-
-
-func _make_box(size: Vector3, pos: Vector3, color: Color) -> MeshInstance3D:
-	var node: MeshInstance3D = MeshInstance3D.new()
-	var mesh: BoxMesh = BoxMesh.new()
-	mesh.size = size
-	node.mesh = mesh
-	var mat: StandardMaterial3D = StandardMaterial3D.new()
-	mat.albedo_color = color
-	node.material_override = mat
-	node.position = pos
-	return node
 
 
 func _make_ring(inner_r: float, outer_r: float, color: Color) -> MeshInstance3D:
