@@ -2,7 +2,12 @@ extends SceneTree
 
 
 func _initialize() -> void:
-	var suite: TestBallPhysics = TestBallPhysics.new()
-	suite.run_all()
-	print("Summary: %d passed, %d failed" % [suite.passed, suite.failed])
-	quit(0 if suite.failed == 0 else 1)
+	var physics_suite: TestBallPhysics = TestBallPhysics.new()
+	physics_suite.run_all()
+	var rig_suite: TestPlayerRig = TestPlayerRig.new()
+	rig_suite.run_all()
+
+	var total_passed: int = physics_suite.passed + rig_suite.passed
+	var total_failed: int = physics_suite.failed + rig_suite.failed
+	print("Summary: %d passed, %d failed" % [total_passed, total_failed])
+	quit(0 if total_failed == 0 else 1)

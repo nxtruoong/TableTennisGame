@@ -1,0 +1,202 @@
+class_name TestPlayerRig
+extends RefCounted
+
+const _RIG_SCENE_PATH: String = "res://assets/characters/player_rigged.glb"
+
+var passed: int = 0
+var failed: int = 0
+var failures: Array[String] = []
+var _case_assertions: int = 0
+
+
+func run_all() -> void:
+	_run_case("racket_tilt_solver_spin_signs", _test_racket_tilt_solver_spin_signs)
+	_run_case("racket_tilt_solver_action_mapping", _test_racket_tilt_solver_action_mapping)
+	_run_case("rigged_glb_skeleton_racket_and_23_actions", _test_rigged_glb_skeleton_racket_and_23_actions)
+	_run_case("player_rig_controller_applies_spin_tilt", _test_player_rig_controller_applies_spin_tilt)
+
+
+func _run_case(case_name: String, fn: Callable) -> void:
+	var before_failures: int = failures.size()
+	_case_assertions = 0
+	var completed: Variant = fn.call()
+	if completed != true:
+		failures.append("Test function aborted abnormally before completion")
+	elif _case_assertions == 0:
+		failures.append("Test function executed zero assertions")
+	if failures.size() == before_failures:
+		passed += 1
+		print("[PASS] %s (%d assertions)" % [case_name, _case_assertions])
+	else:
+		failed += 1
+		print("[FAIL] %s" % case_name)
+		for i: int in range(before_failures, failures.size()):
+			print("       - %s" % failures[i])
+
+
+func _assert_true(condition: bool, message: String) -> void:
+	_case_assertions += 1
+	if not condition:
+		failures.append(message)
+
+
+func _test_racket_tilt_solver_spin_signs() -> bool:
+	var fh_top: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.DRIVE, 1.0, 0.0, false, false)
+	var fh_chop: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.CHOP, -1.0, 0.0, false, false)
+	var fh_push: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.PUSH, -0.85, 0.0, false, false)
+	var fh_flat: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, false, false)
+	var fh_smash: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, false, true)
+
+	_assert_true(fh_top.y > 40.0 and fh_top.y <= 48.0, "FH topspin should close face (+y up to 48), got %.2f" % fh_top.y)
+	_assert_true(fh_chop.y < -45.0 and fh_chop.y >= -52.0, "FH backspin chop should open face (-y down to -52), got %.2f" % fh_chop.y)
+	_assert_true(fh_push.y < -30.0 and fh_push.y >= -52.0, "FH push should open face (-y), got %.2f" % fh_push.y)
+	_assert_true(absf(fh_flat.y) < 0.01 and absf(fh_flat.x) < 0.01 and absf(fh_flat.z) < 0.01, "Neutral flat hit should be zero tilt")
+	_assert_true(fh_smash.y > 15.0 and fh_smash.y <= 48.0, "High smash should close face downward (+y), got %.2f" % fh_smash.y)
+
+	var fh_right_side: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.DRIVE, 0.0, 1.0, false, false)
+	var fh_left_side: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.DRIVE, 0.0, -1.0, false, false)
+	_assert_true(fh_right_side.x < -25.0 and fh_right_side.x >= -32.0, "Right sidespin should yaw negative x, got %.2f" % fh_right_side.x)
+	_assert_true(fh_right_side.z > 10.0 and fh_right_side.z <= 14.0, "Right sidespin should roll positive z, got %.2f" % fh_right_side.z)
+	_assert_true(fh_left_side.x > 25.0 and fh_left_side.x <= 32.0, "Left sidespin should yaw positive x, got %.2f" % fh_left_side.x)
+	_assert_true(fh_left_side.z < -10.0 and fh_left_side.z >= -14.0, "Left sidespin should roll negative z, got %.2f" % fh_left_side.z)
+
+	var fh_compound: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.DRIVE, 0.85, 0.90, false, false)
+	var bh_compound: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.DRIVE, 0.85, 0.90, true, false)
+	_assert_true(is_equal_approx(bh_compound.y, -fh_compound.y), "Backhand should invert y tilt")
+	_assert_true(is_equal_approx(bh_compound.x, -fh_compound.x), "Backhand should invert x yaw")
+	_assert_true(is_equal_approx(bh_compound.z, fh_compound.z), "Backhand should preserve z tip roll sign")
+
+	var clamped: Vector3 = RacketTiltSolver.solve_tilt_degrees(TableSpec.ShotMode.DRIVE, 5.0, -5.0, false, false)
+	_assert_true(clamped.y <= 48.0 and clamped.x <= 32.0 and clamped.z >= -14.0, "Extreme inputs must stay clamped to physical bounds")
+
+	var q: Quaternion = RacketTiltSolver.solve_tilt_quaternion(TableSpec.ShotMode.DRIVE, 0.85, 0.90, false, false)
+	var expected_q: Quaternion = Basis.from_euler(
+		Vector3(deg_to_rad(fh_compound.x), deg_to_rad(fh_compound.y), deg_to_rad(fh_compound.z)),
+		EULER_ORDER_XYZ
+	).get_rotation_quaternion()
+	_assert_true(absf(q.length() - 1.0) < 1e-4, "Solved quaternion must be unit length")
+	_assert_true(absf(q.dot(expected_q)) > 0.9999, "Solved quaternion must match XYZ Euler composition")
+	return true
+
+
+func _test_racket_tilt_solver_action_mapping() -> bool:
+	_assert_true(RacketTiltSolver.EXPECTED_ACTIONS.size() == 23, "Expected 23 actions, got %d" % RacketTiltSolver.EXPECTED_ACTIONS.size())
+	_assert_true(RacketTiltSolver.LOOPING_ACTIONS.size() == 7, "Expected 7 looping actions, got %d" % RacketTiltSolver.LOOPING_ACTIONS.size())
+
+	for loop_act: StringName in RacketTiltSolver.LOOPING_ACTIONS:
+		_assert_true(RacketTiltSolver.is_looping_action(loop_act), "Expected %s to be looping" % String(loop_act))
+	_assert_true(not RacketTiltSolver.is_looping_action(&"fh_drive_topspin"), "fh_drive_topspin must be one-shot")
+	_assert_true(not RacketTiltSolver.is_looping_action(&"fh_smash"), "fh_smash must be one-shot")
+	_assert_true(not RacketTiltSolver.is_looping_action(&"push_short"), "push_short must be one-shot")
+
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.DRIVE, 0.95, 0.0, 0.75, false, false) == &"fh_drive_topspin", "FH drive maps to fh_drive_topspin")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.DRIVE, 0.95, 0.0, 0.75, true, false) == &"bh_drive_topspin", "BH drive maps to bh_drive_topspin")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.DRIVE, 0.10, 1.0, 0.60, false, false) == &"fh_sidespin_right", "FH right sidespin maps to fh_sidespin_right")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.DRIVE, 0.10, -1.0, 0.60, false, false) == &"fh_sidespin_left", "FH left sidespin maps to fh_sidespin_left")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.CHOP, -1.0, 0.0, 0.80, false, false) == &"fh_chop_backspin", "FH chop maps to fh_chop_backspin")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.CHOP, -1.0, 0.0, 0.80, true, false) == &"bh_chop_backspin", "BH chop maps to bh_chop_backspin")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.PUSH, -0.85, 0.0, 0.15, false, false) == &"push_short", "Short push maps to push_short")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.PUSH, -0.85, 0.0, 0.90, false, false) == &"push_long", "Long push maps to push_long")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, 0.60, false, false) == &"fh_flat_hit", "Flat hit maps to fh_flat_hit")
+	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, 0.60, false, true) == &"fh_smash", "High smash maps to fh_smash")
+	return true
+
+
+func _test_rigged_glb_skeleton_racket_and_23_actions() -> bool:
+	var packed: PackedScene = load(_RIG_SCENE_PATH) as PackedScene
+	_assert_true(packed != null, "Failed to load %s" % _RIG_SCENE_PATH)
+	if packed == null:
+		return true
+
+	var rig_root: Node3D = packed.instantiate() as Node3D
+	_assert_true(rig_root != null, "Instantiated GLB root must be Node3D")
+
+	var skeleton: Skeleton3D = rig_root.find_child("Skeleton3D", true, false) as Skeleton3D
+	var anim_player: AnimationPlayer = rig_root.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	var racket_attach: BoneAttachment3D = rig_root.find_child("RacketTilt", true, false) as BoneAttachment3D
+	var racket_mesh: MeshInstance3D = rig_root.find_child("JoolaRacket", true, false) as MeshInstance3D
+	var body_mesh: MeshInstance3D = rig_root.find_child("PlayerBody", true, false) as MeshInstance3D
+
+	_assert_true(skeleton != null and skeleton.get_bone_count() == 29, "Skeleton3D must exist with 29 bones")
+	_assert_true(skeleton != null and skeleton.find_bone("RacketGrip") >= 0 and skeleton.find_bone("RacketTilt") >= 0,
+		"Skeleton3D must include RacketGrip and RacketTilt bones")
+	_assert_true(racket_attach != null and racket_attach.bone_name == "RacketTilt",
+		"RacketTilt BoneAttachment3D must bind to bone RacketTilt")
+	_assert_true(racket_mesh != null and racket_mesh.get_parent() == racket_attach,
+		"JoolaRacket MeshInstance3D must be attached under RacketTilt")
+	_assert_true(body_mesh != null and body_mesh.get_parent() == skeleton,
+		"PlayerBody MeshInstance3D must be child of Skeleton3D")
+	_assert_true(anim_player != null, "AnimationPlayer must exist in rigged GLB")
+
+	if anim_player != null:
+		var anim_list: PackedStringArray = anim_player.get_animation_list()
+		_assert_true(anim_list.size() == 23, "GLB AnimationPlayer must contain 23 animations, got %d" % anim_list.size())
+		for expected: StringName in RacketTiltSolver.EXPECTED_ACTIONS:
+			_assert_true(anim_player.has_animation(expected), "Missing expected animation: %s" % String(expected))
+
+	rig_root.free()
+	return true
+
+
+func _test_player_rig_controller_applies_spin_tilt() -> bool:
+	var controller: PlayerRigController = PlayerRigController.new()
+	var skeleton: Skeleton3D = controller.get_skeleton()
+	var anim_player: AnimationPlayer = controller.get_animation_player()
+	var modifier: RacketTiltModifier = controller.get_tilt_modifier()
+
+	_assert_true(skeleton != null, "PlayerRigController must expose Skeleton3D")
+	_assert_true(anim_player != null, "PlayerRigController must expose AnimationPlayer")
+	_assert_true(modifier != null and modifier.get_parent() == skeleton, "RacketTiltModifier must be attached as child of Skeleton3D")
+
+	_assert_true(anim_player.get_animation(&"idle_ready").loop_mode == Animation.LOOP_LINEAR, "idle_ready must loop linearly")
+	_assert_true(anim_player.get_animation(&"walk_forward").loop_mode == Animation.LOOP_LINEAR, "walk_forward must loop linearly")
+	_assert_true(anim_player.get_animation(&"fh_drive_topspin").loop_mode == Animation.LOOP_NONE, "fh_drive_topspin must be one-shot")
+	_assert_true(anim_player.get_animation(&"fh_smash").loop_mode == Animation.LOOP_NONE, "fh_smash must be one-shot")
+
+	var bone_idx: int = skeleton.find_bone("RacketTilt")
+	var top_deg: Vector3 = controller.set_spin_tilt(TableSpec.ShotMode.DRIVE, 1.0, 0.0, false, false, true)
+	var top_expected_q: Quaternion = RacketTiltSolver.solve_tilt_quaternion(TableSpec.ShotMode.DRIVE, 1.0, 0.0, false, false)
+	var top_pose_q: Quaternion = skeleton.get_bone_pose_rotation(bone_idx)
+	_assert_true(top_deg.y > 40.0 and controller.get_current_tilt_degrees().is_equal_approx(top_deg),
+		"Immediate topspin tilt should update current tilt degrees")
+	_assert_true(absf(top_pose_q.dot(top_expected_q)) > 0.999,
+		"RacketTilt bone pose rotation must match topspin quaternion")
+
+	var chop_deg: Vector3 = controller.set_spin_tilt(TableSpec.ShotMode.CHOP, -1.0, 1.0, false, false, true)
+	var chop_expected_q: Quaternion = RacketTiltSolver.solve_tilt_quaternion(TableSpec.ShotMode.CHOP, -1.0, 1.0, false, false)
+	var chop_pose_q: Quaternion = skeleton.get_bone_pose_rotation(bone_idx)
+	_assert_true(chop_deg.y < -45.0 and chop_deg.x < -25.0, "Chop + right sidespin must open y and yaw negative x")
+	_assert_true(absf(chop_pose_q.dot(chop_expected_q)) > 0.999,
+		"RacketTilt bone pose rotation must match chop+sidespin quaternion")
+
+	var bh_deg: Vector3 = controller.set_spin_tilt(TableSpec.ShotMode.DRIVE, 1.0, 0.0, true, false, true)
+	var bh_expected_q: Quaternion = RacketTiltSolver.solve_tilt_quaternion(TableSpec.ShotMode.DRIVE, 1.0, 0.0, true, false)
+	var bh_pose_q: Quaternion = skeleton.get_bone_pose_rotation(bone_idx)
+	_assert_true(bh_deg.y < -40.0, "Backhand topspin must invert y sign")
+	_assert_true(absf(bh_pose_q.dot(bh_expected_q)) > 0.999,
+		"RacketTilt bone pose rotation must match backhand quaternion")
+
+	var req: ShotRequest = ShotRequest.new()
+	req.mode = TableSpec.ShotMode.FLAT_HIT
+	req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.44, 0.95)
+	req.stroke_speed = 0.95
+	var res: ShotResult = ShotSolver.solve(req)
+	var played: StringName = controller.play_shot(req, res, false)
+	_assert_true(played == &"fh_smash" and controller.get_current_action() == &"fh_smash",
+		"High flat hit play_shot must trigger fh_smash")
+	_assert_true(anim_player.current_animation == "fh_smash", "AnimationPlayer should play fh_smash")
+
+	controller.set_speed_scale(0.45)
+	_assert_true(is_equal_approx(anim_player.speed_scale, 0.45), "set_speed_scale must update AnimationPlayer.speed_scale")
+
+	var body_mesh: MeshInstance3D = controller.find_child("PlayerBody", true, false) as MeshInstance3D
+	var racket_mesh: MeshInstance3D = controller.find_child("JoolaRacket", true, false) as MeshInstance3D
+	controller.set_body_silhouette_alpha(0.42)
+	_assert_true(body_mesh.material_override is StandardMaterial3D and is_equal_approx((body_mesh.material_override as StandardMaterial3D).albedo_color.a, 0.42),
+		"Body silhouette alpha 0.42 must apply translucent material to PlayerBody")
+	_assert_true(racket_mesh.material_override == null, "JoolaRacket must remain opaque without silhouette override")
+	controller.set_body_silhouette_alpha(1.0)
+	_assert_true(body_mesh.material_override == null, "Body silhouette alpha 1.0 must restore opaque PlayerBody material")
+
+	controller.free()
+	return true
