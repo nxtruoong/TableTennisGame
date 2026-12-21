@@ -18,6 +18,8 @@ func run_all() -> void:
 	_run_case("racket_tilt_modifier_additive_preserves_base_pose", _test_racket_tilt_modifier_additive_preserves_base_pose)
 	_run_case("player_rig_controller_syncs_footwork_and_urgent_actions", _test_player_rig_controller_syncs_footwork)
 	_run_case("strike_zone_visual_syncs_rings_and_balance_bar", _test_strike_zone_visual_syncs)
+	_run_case("table_tennis_sfx_synthesizes_valid_pcm_streams", _test_table_tennis_sfx_streams)
+	_run_case("court_effects_ball_shadow_bounce_ripple_and_net_vibe", _test_court_effects)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -341,4 +343,47 @@ func _test_strike_zone_visual_syncs() -> bool:
 		"Balance bar scale must reflect low balance 0.25, got %.2f" % vis._balance_bar.scale.x)
 
 	vis.free()
+	return true
+
+
+func _test_table_tennis_sfx_streams() -> bool:
+	var sfx: TableTennisSfx = TableTennisSfx.new()
+	var names: PackedStringArray = sfx.get_stream_names()
+	_assert_true(names.size() >= 11, "Expected >= 11 procedural SFX streams, got %d" % names.size())
+	for n: String in names:
+		var wav: AudioStreamWAV = sfx.get_stream(n)
+		_assert_true(wav != null and wav.data.size() >= 2000, "SFX stream %s must have valid PCM data" % n)
+	sfx.set_muted(true)
+	_assert_true(sfx.is_muted(), "SFX mute toggle must update state")
+	sfx.play_table_bounce(8.0, false)
+	sfx.play_net_hit(true)
+	sfx.play_shoe_squeak(0.8)
+	sfx.free()
+	return true
+
+
+func _test_court_effects() -> bool:
+	var fx: CourtEffects = CourtEffects.new()
+	fx.update_ball_shadow(Vector3(0.20, TableSpec.TABLE_HEIGHT + 0.15, -0.50), true)
+	_assert_true(absf(fx._shadow_disc.position.y - (TableSpec.TABLE_HEIGHT + 0.0024)) < 0.001,
+		"Ball shadow over table must project onto table top")
+	var low_scale: float = fx._shadow_disc.scale.x
+	fx.update_ball_shadow(Vector3(0.20, TableSpec.TABLE_HEIGHT + 0.90, -0.50), true)
+	_assert_true(fx._shadow_disc.scale.x > low_scale + 0.3,
+		"Higher ball must widen shadow disc smoothly")
+	fx.update_ball_shadow(Vector3(1.50, 0.65, 1.85), true)
+	_assert_true(fx._shadow_disc.position.y < 0.01,
+		"Ball outside table must project shadow onto court floor")
+
+	fx.spawn_bounce_ripple(Vector3(0.10, TableSpec.TABLE_HEIGHT, -0.60), Color.ORANGE, Vector2(1.4, -0.5), false)
+	var net_dummy: Node3D = Node3D.new()
+	fx.trigger_net_vibration(1.0)
+	fx.step_effects(0.05, net_dummy)
+	_assert_true(absf(net_dummy.position.z) > 0.001, "Net vibration must displace net node when triggered")
+	for _i: int in range(20):
+		fx.step_effects(0.05, net_dummy)
+	_assert_true(absf(net_dummy.position.z) < 0.0005, "Net vibration must decay back to zero")
+
+	net_dummy.free()
+	fx.free()
 	return true
