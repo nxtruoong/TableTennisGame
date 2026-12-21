@@ -16,6 +16,8 @@ func run_all() -> void:
 	_run_case("rigged_glb_skeleton_racket_and_23_actions", _test_rigged_glb_skeleton_racket_and_23_actions)
 	_run_case("player_rig_controller_applies_spin_tilt", _test_player_rig_controller_applies_spin_tilt)
 	_run_case("racket_tilt_modifier_additive_preserves_base_pose", _test_racket_tilt_modifier_additive_preserves_base_pose)
+	_run_case("player_rig_controller_syncs_footwork_and_urgent_actions", _test_player_rig_controller_syncs_footwork)
+	_run_case("strike_zone_visual_syncs_rings_and_balance_bar", _test_strike_zone_visual_syncs)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -269,4 +271,74 @@ func _test_racket_tilt_modifier_additive_preserves_base_pose() -> bool:
 		"OVERRIDE mode must set RacketTilt directly to tilt_quat")
 
 	controller.free()
+	return true
+
+
+func _test_player_rig_controller_syncs_footwork() -> bool:
+	var controller: PlayerRigController = PlayerRigController.new()
+	var fw: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	fw.position_xz = Vector2(0.45, 1.85)
+	fw.tier = PlayerFootworkState.Tier.SIDESTEP
+	fw.body_lean_deg = Vector2(10.0, 20.0)
+	fw.recommended_action = &"sidestep_right"
+
+	for _i: int in range(12):
+		controller.sync_footwork(fw, 0.05)
+
+	_assert_true(controller.position.distance_to(Vector3(0.45, 0.0, 1.85)) < 0.05,
+		"sync_footwork must smoothly track footwork XZ position")
+	_assert_true(controller.rotation.x > 0.02 and controller.rotation.z > 0.05,
+		"Forward+right lean must tilt forward (+x) and into right turn (+z), got (%.3f, %.3f)" % [controller.rotation.x, controller.rotation.z])
+	_assert_true(controller.get_current_action() == &"sidestep_right",
+		"sync_footwork must transition to sidestep_right, got %s" % String(controller.get_current_action()))
+
+	var req: ShotRequest = ShotRequest.new()
+	req.mode = TableSpec.ShotMode.DRIVE
+	req.topspin_input = 0.95
+	var res: ShotResult = ShotSolver.solve(req)
+	controller.play_shot(req, res, false)
+	_assert_true(controller.get_current_action() == &"fh_drive_topspin", "play_shot must lock onto fh_drive_topspin")
+
+	fw.tier = PlayerFootworkState.Tier.NORMAL_STEP
+	fw.recommended_action = &"walk_left"
+	controller.sync_footwork(fw, 0.05)
+	_assert_true(controller.get_current_action() == &"fh_drive_topspin",
+		"Normal walking must not interrupt an active stroke lock")
+
+	fw.tier = PlayerFootworkState.Tier.DIVE
+	fw.recommended_action = &"dive_left"
+	controller.sync_footwork(fw, 0.05)
+	_assert_true(controller.get_current_action() == &"dive_left",
+		"Urgent DIVE must immediately override stroke lock")
+
+	controller.free()
+	return true
+
+
+func _test_strike_zone_visual_syncs() -> bool:
+	var vis: StrikeZoneVisual = StrikeZoneVisual.new()
+	var fw: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	fw.sidestep_tilt_timer = 0.30
+	fw.sidestep_tilt_dir = 1.0
+	var eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(fw, Vector3(fw.position_xz.x + 0.42, 0.92, fw.position_xz.y - 0.50))
+	vis.sync_state(fw, eval)
+
+	_assert_true(vis.position.is_equal_approx(Vector3(fw.position_xz.x, 0.0, fw.position_xz.y)),
+		"StrikeZoneVisual must track player XZ")
+	_assert_true(vis._sweet_disc.scale.x > 1.3,
+		"Sidestep tilt must enlarge sweet spot disc visually, got %.2f" % vis._sweet_disc.scale.x)
+	_assert_true(vis._balance_bar.position.z > 0.0,
+		"Player balance bar must sit behind player heels (+z)")
+
+	fw.tier = PlayerFootworkState.Tier.DIVE
+	fw.balance = 0.25
+	vis.sync_state(fw, eval)
+	_assert_true(vis._outer_ring.scale.x > 1.5,
+		"Dive must expand outer reach ring visually, got %.2f" % vis._outer_ring.scale.x)
+	_assert_true(vis._outer_mat.albedo_color.r > 0.9 and vis._outer_mat.albedo_color.g < 0.35,
+		"Low balance must shift outer ring to crimson warning")
+	_assert_true(vis._balance_bar.scale.x < 0.30,
+		"Balance bar scale must reflect low balance 0.25, got %.2f" % vis._balance_bar.scale.x)
+
+	vis.free()
 	return true

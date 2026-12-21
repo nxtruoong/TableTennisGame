@@ -14,6 +14,7 @@ var _tilt_modifier: RacketTiltModifier = null
 var _body_silhouette_material: StandardMaterial3D = null
 var _current_action: StringName = &"idle_ready"
 var _hold_loop_override: bool = false
+var _stroke_lock_timer: float = 0.0
 
 
 func _ready() -> void:
@@ -112,7 +113,39 @@ func play_shot(req: ShotRequest, res: ShotResult, is_backhand: bool = false) -> 
 		_tilt_modifier.override_weight = 1.0
 		_tilt_modifier.target_tilt_degrees = delta_deg
 	play_action(action_name, 0.10, false)
+	var anim: Animation = _animation_player.get_animation(action_name) if _animation_player != null else null
+	_stroke_lock_timer = minf(anim.length * 0.72, 0.62) if anim != null else 0.45
 	return action_name
+
+
+func sync_footwork(fw_state: PlayerFootworkState, dt: float) -> void:
+	_ensure_initialized()
+	_stroke_lock_timer = maxf(0.0, _stroke_lock_timer - maxf(dt, 0.0))
+
+	var target_pos: Vector3 = Vector3(fw_state.position_xz.x, 0.0, fw_state.position_xz.y)
+	position = position.lerp(target_pos, clampf(1.0 - exp(-22.0 * maxf(dt, 0.0)), 0.0, 1.0))
+
+	var target_yaw: float = fw_state.facing_yaw_rad + PI
+	var lean_pitch: float = deg_to_rad(fw_state.body_lean_deg.x * 0.28)
+	var lean_roll: float = deg_to_rad(fw_state.body_lean_deg.y * 0.30)
+	var rot_blend: float = clampf(1.0 - exp(-14.0 * maxf(dt, 0.0)), 0.0, 1.0)
+	rotation.y = lerp_angle(rotation.y, target_yaw, rot_blend)
+	rotation.x = lerpf(rotation.x, lean_pitch, rot_blend)
+	rotation.z = lerpf(rotation.z, lean_roll, rot_blend)
+
+	var urgent_footwork: bool = (
+		fw_state.tier == PlayerFootworkState.Tier.DIVE
+		or fw_state.tier == PlayerFootworkState.Tier.STUMBLE
+	)
+	if _stroke_lock_timer > 0.0 and not urgent_footwork:
+		return
+
+	var desired: StringName = fw_state.recommended_action
+	if desired != _current_action:
+		var blend_s: float = 0.08 if urgent_footwork else 0.12
+		play_action(desired, blend_s, false)
+		if urgent_footwork:
+			_stroke_lock_timer = 0.32
 
 
 func set_spin_tilt(
