@@ -1,0 +1,491 @@
+class_name TestBallPhysics
+extends RefCounted
+
+var passed: int = 0
+var failed: int = 0
+var failures: Array[String] = []
+var _case_assertions: int = 0
+
+
+func run_all() -> void:
+	_run_case("determinism_and_immutability", _test_determinism_and_immutability)
+	_run_case("gravity_and_quadratic_air_drag", _test_gravity_and_quadratic_drag)
+	_run_case("topspin_magnus_dip", _test_topspin_magnus_dip)
+	_run_case("backspin_magnus_float", _test_backspin_magnus_float)
+	_run_case("sidespin_magnus_curve", _test_sidespin_magnus_curve)
+	_run_case("spin_coupled_bounce_friction", _test_spin_coupled_bounce_friction)
+	_run_case("swept_table_bounce_35ms_and_floor", _test_swept_table_bounce_35ms_and_floor)
+	_run_case("net_mesh_and_net_cord", _test_net_mesh_and_net_cord)
+	_run_case("shot_solver_clean_drive_accuracy", _test_shot_solver_clean_drive_accuracy)
+	_run_case("shot_solver_short_vs_long_push", _test_shot_solver_short_vs_long_push)
+	_run_case("shot_solver_sweet_spot_and_sidestep_bonus", _test_shot_solver_sweet_spot_and_sidestep_bonus)
+	_run_case("shot_solver_error_physics_and_smash", _test_shot_solver_error_physics_and_smash)
+
+
+func _run_case(case_name: String, fn: Callable) -> void:
+	var before_failures: int = failures.size()
+	_case_assertions = 0
+	var completed: Variant = fn.call()
+	if completed != true:
+		failures.append("Test function aborted abnormally before completion")
+	elif _case_assertions == 0:
+		failures.append("Test function executed zero assertions")
+	if failures.size() == before_failures:
+		passed += 1
+		print("[PASS] %s (%d assertions)" % [case_name, _case_assertions])
+	else:
+		failed += 1
+		print("[FAIL] %s" % case_name)
+		for i: int in range(before_failures, failures.size()):
+			print("       - %s" % failures[i])
+
+
+func _assert_true(condition: bool, message: String) -> void:
+	_case_assertions += 1
+	if not condition:
+		failures.append(message)
+
+
+func _make_ball(pos: Vector3, vel: Vector3, spin: Vector3 = Vector3.ZERO) -> BallState:
+	var s: BallState = BallState.new()
+	s.position = pos
+	s.velocity = vel
+	s.spin = spin
+	s.last_hit_by = TableSpec.Side.PLAYER
+	return s
+
+
+func _test_determinism_and_immutability() -> bool:
+	var initial_a: BallState = _make_ball(Vector3(0.12, 0.98, 1.15), Vector3(-0.6, 1.4, -10.5), Vector3(-180.0, 95.0, 0.0))
+	var initial_b: BallState = initial_a.duplicate_state()
+	var snap_pos: Vector3 = initial_a.position
+	var snap_vel: Vector3 = initial_a.velocity
+	var snap_spin: Vector3 = initial_a.spin
+
+	var state_a: BallState = initial_a
+	var state_b: BallState = initial_b
+	for _i: int in range(240):
+		var res_a: StepResult = BallPhysics.step(state_a, TableSpec.FIXED_DT)
+		var res_b: StepResult = BallPhysics.step(state_b, TableSpec.FIXED_DT)
+		state_a = res_a.state
+		state_b = res_b.state
+
+	_assert_true(initial_a.position == snap_pos and initial_a.velocity == snap_vel and initial_a.spin == snap_spin,
+		"BallPhysics.step mutated input BallState")
+	_assert_true(state_a.position == state_b.position, "Determinism mismatch in position")
+	_assert_true(state_a.velocity == state_b.velocity, "Determinism mismatch in velocity")
+	_assert_true(state_a.spin == state_b.spin, "Determinism mismatch in spin")
+	_assert_true(state_a.bounces_opponent_side == state_b.bounces_opponent_side, "Determinism mismatch in opponent bounces")
+	_assert_true(state_a.touched_net == state_b.touched_net and state_a.is_live == state_b.is_live, "Determinism mismatch in flags")
+	return true
+
+
+func _test_gravity_and_quadratic_drag() -> bool:
+	var fast: BallState = _make_ball(Vector3(0.0, 1.5, 1.0), Vector3(0.0, 0.0, -16.0))
+	var slow: BallState = _make_ball(Vector3(0.0, 1.5, 1.0), Vector3(0.0, 0.0, -8.0))
+
+	var fast_speed_0: float = absf(fast.velocity.z)
+	var slow_speed_0: float = absf(slow.velocity.z)
+	var prev_y: float = fast.position.y
+
+	for _i: int in range(24):
+		fast = BallPhysics.step(fast, TableSpec.FIXED_DT).state
+		slow = BallPhysics.step(slow, TableSpec.FIXED_DT).state
+		_assert_true(fast.position.y < prev_y, "Ball should fall under gravity")
+		prev_y = fast.position.y
+
+	var fast_drop: float = fast_speed_0 - absf(fast.velocity.z)
+	var slow_drop: float = slow_speed_0 - absf(slow.velocity.z)
+	_assert_true(fast_drop > 1.5, "Expected significant air drag on fast ball, got %.4f" % fast_drop)
+	_assert_true(slow_drop > 0.3, "Expected measurable air drag on slow ball, got %.4f" % slow_drop)
+	_assert_true(fast_drop > slow_drop * 2.5, "Quadratic drag should decelerate 2x faster ball >2.5x more (fast=%.3f, slow=%.3f)" % [fast_drop, slow_drop])
+	return true
+
+
+func _test_topspin_magnus_dip() -> bool:
+	var pos: Vector3 = Vector3(0.0, 1.02, 1.10)
+	var vel: Vector3 = Vector3(0.0, 1.5, -10.0)
+	var flat_sample: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3.ZERO))
+	var top_sample: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3(-240.0, 0.0, 0.0)))
+
+	_assert_true(top_sample["bounced_on_table"], "Topspin shot should bounce on table")
+	_assert_true(top_sample["bounced_side"] == TableSpec.Side.OPPONENT, "Topspin shot should land on opponent side")
+	var flat_z: float = flat_sample["table_plane_xz"].y
+	var top_z: float = top_sample["table_plane_xz"].y
+	_assert_true(top_z > flat_z + 0.12, "Topspin should dip and land closer to net (top_z=%.3f, flat_z=%.3f)" % [top_z, flat_z])
+	return true
+
+
+func _test_backspin_magnus_float() -> bool:
+	var pos: Vector3 = Vector3(0.0, 1.00, 1.10)
+	var vel: Vector3 = Vector3(0.0, 1.35, -8.5)
+	var flat_sample: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3.ZERO))
+	var back_sample: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3(240.0, 0.0, 0.0)))
+
+	var flat_z: float = flat_sample["table_plane_xz"].y
+	var back_z: float = back_sample["table_plane_xz"].y
+	_assert_true(back_z < flat_z - 0.15, "Backspin should float farther past net (back_z=%.3f, flat_z=%.3f)" % [back_z, flat_z])
+	_assert_true(back_sample["apex_y"] > flat_sample["apex_y"] + 0.02, "Backspin should hold a higher apex")
+	return true
+
+
+func _test_sidespin_magnus_curve() -> bool:
+	var pos: Vector3 = Vector3(0.0, 1.02, 1.10)
+	var vel: Vector3 = Vector3(0.0, 1.45, -9.5)
+	var straight: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3.ZERO))
+	var left_curve: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3(0.0, 240.0, 0.0)))
+	var right_curve: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3(0.0, -240.0, 0.0)))
+
+	var x_straight: float = straight["table_plane_xz"].x
+	var x_left: float = left_curve["table_plane_xz"].x
+	var x_right: float = right_curve["table_plane_xz"].x
+	_assert_true(absf(x_straight) < 0.005, "Zero sidespin should stay straight (x=%.4f)" % x_straight)
+	_assert_true(x_left < -0.06, "Left sidespin (spin.y > 0) should curve toward -X (x=%.4f)" % x_left)
+	_assert_true(x_right > 0.06, "Right sidespin (spin.y < 0) should curve toward +X (x=%.4f)" % x_right)
+	return true
+
+
+func _test_spin_coupled_bounce_friction() -> bool:
+	var pos: Vector3 = Vector3(0.0, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.02, -0.5)
+	var vel: Vector3 = Vector3(0.0, -3.5, -8.0)
+
+	var top_res: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3(-420.0, 0.0, 0.0)))
+	var flat_res: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3.ZERO))
+	var back_res: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(pos, vel, Vector3(420.0, 0.0, 0.0)))
+
+	var top_vz: float = absf((top_res["final_state"] as BallState).velocity.z)
+	var flat_vz: float = absf((flat_res["final_state"] as BallState).velocity.z)
+	var back_vz: float = absf((back_res["final_state"] as BallState).velocity.z)
+
+	_assert_true(top_vz > flat_vz + 0.35, "Topspin should exit bounce faster forward than zero spin (top=%.3f, flat=%.3f)" % [top_vz, flat_vz])
+	_assert_true(flat_vz > back_vz + 0.35, "Backspin should check/slow on bounce relative to zero spin (flat=%.3f, back=%.3f)" % [flat_vz, back_vz])
+	return true
+
+
+func _test_swept_table_bounce_35ms_and_floor() -> bool:
+	var fast_state: BallState = _make_ball(Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.08, -0.40), Vector3(0.0, -28.0, -21.0))
+	var saw_table_surface: bool = false
+	for _i: int in range(6):
+		var step_res: StepResult = BallPhysics.step(fast_state, TableSpec.FIXED_DT)
+		fast_state = step_res.state
+		_assert_true(fast_state.position.y >= TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS - 1e-4,
+			"High-speed ball tunneled below table surface (y=%.5f)" % fast_state.position.y)
+		for ev: CollisionEvent in step_res.events:
+			if ev.contact_type == TableSpec.ContactType.TABLE_SURFACE:
+				saw_table_surface = true
+		if saw_table_surface:
+			break
+
+	_assert_true(saw_table_surface, "35 m/s ball did not emit TABLE_SURFACE")
+	_assert_true(fast_state.velocity.y > 0.0, "Ball should rebound upward after table bounce")
+	_assert_true(fast_state.bounces_opponent_side == 1, "Expected bounces_opponent_side == 1, got %d" % fast_state.bounces_opponent_side)
+
+	var floor_ball: BallState = _make_ball(Vector3(0.0, 0.25, -2.0), Vector3(0.0, -4.0, -1.0))
+	var floor_sample: Dictionary = BallPhysics.simulate_until_first_bounce(floor_ball)
+	var floor_final: BallState = floor_sample["final_state"]
+	var saw_floor: bool = false
+	for ev: CollisionEvent in floor_sample["events"]:
+		if ev.contact_type == TableSpec.ContactType.FLOOR:
+			saw_floor = true
+	_assert_true(saw_floor, "Ball dropping past table should emit FLOOR event")
+	_assert_true(not floor_final.is_live, "Floor contact should mark ball is_live = false")
+	_assert_true(floor_final.velocity.y > 0.0, "Floor contact should bounce ball upward")
+	return true
+
+
+func _test_net_mesh_and_net_cord() -> bool:
+	var low_ball: BallState = _make_ball(Vector3(0.0, 0.84, 0.25), Vector3(0.0, 0.0, -10.0))
+	var low_events: Array[CollisionEvent] = []
+	for _i: int in range(25):
+		var res: StepResult = BallPhysics.step(low_ball, TableSpec.FIXED_DT)
+		low_ball = res.state
+		low_events.append_array(res.events)
+		if low_ball.touched_net:
+			break
+
+	var saw_mesh: bool = false
+	for ev: CollisionEvent in low_events:
+		if ev.contact_type == TableSpec.ContactType.NET_MESH:
+			saw_mesh = true
+	_assert_true(saw_mesh, "Low shot into net should emit NET_MESH")
+	_assert_true(low_ball.touched_net, "Low shot into net should set touched_net = true")
+	_assert_true(low_ball.position.z > 0.0 and low_ball.velocity.z > 0.0, "Net mesh should stop and rebound low shot on striker side")
+
+	var cord_ball: BallState = _make_ball(Vector3(0.0, 0.928, 0.20), Vector3(0.0, 0.0, -10.0))
+	var pre_vz: float = cord_ball.velocity.z
+	var cord_events: Array[CollisionEvent] = []
+	for _i: int in range(25):
+		var res: StepResult = BallPhysics.step(cord_ball, TableSpec.FIXED_DT)
+		cord_ball = res.state
+		cord_events.append_array(res.events)
+		if cord_ball.touched_net:
+			break
+
+	var saw_cord: bool = false
+	for ev: CollisionEvent in cord_events:
+		if ev.contact_type == TableSpec.ContactType.NET_CORD:
+			saw_cord = true
+	_assert_true(saw_cord, "Grazing shot at net top should emit NET_CORD")
+	_assert_true(cord_ball.touched_net, "Net cord graze should set touched_net = true")
+	_assert_true(absf(cord_ball.velocity.z) < absf(pre_vz) * 0.85, "Net cord graze should slow forward velocity")
+	_assert_true(cord_ball.velocity.y > 0.2, "Upper net cord graze should deflect upward")
+	return true
+
+
+func _test_shot_solver_clean_drive_accuracy() -> bool:
+	var req: ShotRequest = ShotRequest.new()
+	req.striker = TableSpec.Side.PLAYER
+	req.contact_position = Vector3(0.15, 0.96, 1.15)
+	req.target_xz = Vector2(-0.32, -0.95)
+	req.mode = TableSpec.ShotMode.DRIVE
+	req.sidespin_input = 0.25
+	req.topspin_input = 0.70
+	req.stroke_speed = 0.72
+	req.stroke_distance = 0.70
+	req.balance = 1.0
+	req.timing_error = 0.0
+
+	var res: ShotResult = ShotSolver.solve(req)
+	var sim_ball: BallState = _make_ball(req.contact_position, res.launch_velocity, res.launch_spin)
+	var flight: Dictionary = BallPhysics.simulate_until_first_bounce(sim_ball)
+
+	_assert_true(res.quality == TableSpec.ShotQuality.CLEAN, "Clean Drive should classify as CLEAN")
+	_assert_true(not flight["hit_net"] and flight["net_clearance"] > 0.02,
+		"Clean Drive should clear net (clearance=%.4f)" % flight["net_clearance"])
+	_assert_true(flight["bounced_on_table"] and flight["bounced_side"] == TableSpec.Side.OPPONENT,
+		"Clean Drive should bounce on opponent side")
+	var landing_err: float = (flight["landing_xz"] as Vector2).distance_to(req.target_xz)
+	_assert_true(landing_err <= 0.08, "Clean Drive should land within 0.08 m of target (err=%.4f)" % landing_err)
+
+	var opp_req: ShotRequest = ShotRequest.new()
+	opp_req.striker = TableSpec.Side.OPPONENT
+	opp_req.contact_position = Vector3(-0.10, 0.95, -1.15)
+	opp_req.target_xz = Vector2(0.28, 0.92)
+	opp_req.mode = TableSpec.ShotMode.DRIVE
+	opp_req.sidespin_input = -0.2
+	opp_req.topspin_input = 0.65
+	opp_req.stroke_speed = 0.68
+	opp_req.balance = 1.0
+	var opp_res: ShotResult = ShotSolver.solve(opp_req)
+	var opp_ball: BallState = _make_ball(opp_req.contact_position, opp_res.launch_velocity, opp_res.launch_spin)
+	opp_ball.last_hit_by = TableSpec.Side.OPPONENT
+	var opp_flight: Dictionary = BallPhysics.simulate_until_first_bounce(opp_ball)
+	var opp_err: float = (opp_flight["landing_xz"] as Vector2).distance_to(opp_req.target_xz)
+	_assert_true(opp_flight["bounced_on_table"] and opp_flight["bounced_side"] == TableSpec.Side.PLAYER,
+		"Opponent Drive should bounce on player side")
+	_assert_true(opp_err <= 0.08, "Opponent Drive should land within 0.08 m of target (err=%.4f)" % opp_err)
+	return true
+
+
+func _test_shot_solver_short_vs_long_push() -> bool:
+	var short_req: ShotRequest = ShotRequest.new()
+	short_req.striker = TableSpec.Side.PLAYER
+	short_req.contact_position = Vector3(0.0, 0.92, 0.95)
+	short_req.target_xz = Vector2(0.05, -0.80)
+	short_req.mode = TableSpec.ShotMode.PUSH
+	short_req.sidespin_input = 0.0
+	short_req.topspin_input = -0.6
+	short_req.stroke_distance = 0.20
+	short_req.stroke_speed = 0.30
+	short_req.balance = 1.0
+
+	var long_req: ShotRequest = ShotRequest.new()
+	long_req.striker = short_req.striker
+	long_req.contact_position = short_req.contact_position
+	long_req.target_xz = short_req.target_xz
+	long_req.mode = TableSpec.ShotMode.PUSH
+	long_req.sidespin_input = short_req.sidespin_input
+	long_req.topspin_input = short_req.topspin_input
+	long_req.stroke_distance = 0.85
+	long_req.stroke_speed = 0.30
+	long_req.balance = 1.0
+
+	var heavy_short_req: ShotRequest = ShotRequest.new()
+	heavy_short_req.striker = short_req.striker
+	heavy_short_req.contact_position = short_req.contact_position
+	heavy_short_req.target_xz = short_req.target_xz
+	heavy_short_req.mode = TableSpec.ShotMode.PUSH
+	heavy_short_req.sidespin_input = short_req.sidespin_input
+	heavy_short_req.topspin_input = short_req.topspin_input
+	heavy_short_req.stroke_distance = 0.20
+	heavy_short_req.stroke_speed = 0.90
+	heavy_short_req.balance = 1.0
+
+	var short_res: ShotResult = ShotSolver.solve(short_req)
+	var long_res: ShotResult = ShotSolver.solve(long_req)
+	var heavy_res: ShotResult = ShotSolver.solve(heavy_short_req)
+
+	var short_flight: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(short_req.contact_position, short_res.launch_velocity, short_res.launch_spin))
+	var long_flight: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(long_req.contact_position, long_res.launch_velocity, long_res.launch_spin))
+
+	_assert_true(short_flight["bounced_on_table"] and short_flight["bounced_side"] == TableSpec.Side.OPPONENT, "Short Push should land on opponent table")
+	_assert_true(long_flight["bounced_on_table"] and long_flight["bounced_side"] == TableSpec.Side.OPPONENT, "Long Push should land on opponent table")
+
+	var short_depth: float = absf((short_flight["landing_xz"] as Vector2).y)
+	var long_depth: float = absf((long_flight["landing_xz"] as Vector2).y)
+	_assert_true(short_depth + 0.35 < long_depth,
+		"Short Push should land noticeably closer to net than Long Push (short=%.3f, long=%.3f)" % [short_depth, long_depth])
+	_assert_true(heavy_res.launch_spin.length() > short_res.launch_spin.length() * 1.6,
+		"Higher stroke_speed on Push should produce heavier spin (heavy=%.1f, soft=%.1f)" % [heavy_res.launch_spin.length(), short_res.launch_spin.length()])
+	return true
+
+
+func _test_shot_solver_sweet_spot_and_sidestep_bonus() -> bool:
+	var base_drive: ShotRequest = ShotRequest.new()
+	base_drive.contact_position = Vector3(0.10, 0.98, 1.15)
+	base_drive.target_xz = Vector2(0.0, -0.95)
+	base_drive.mode = TableSpec.ShotMode.DRIVE
+	base_drive.sidespin_input = 0.0
+	base_drive.topspin_input = 0.65
+	base_drive.stroke_speed = 0.70
+	base_drive.balance = 1.0
+
+	var sweet_drive: ShotRequest = ShotRequest.new()
+	sweet_drive.contact_position = base_drive.contact_position
+	sweet_drive.target_xz = base_drive.target_xz
+	sweet_drive.mode = TableSpec.ShotMode.DRIVE
+	sweet_drive.sidespin_input = base_drive.sidespin_input
+	sweet_drive.topspin_input = base_drive.topspin_input
+	sweet_drive.stroke_speed = base_drive.stroke_speed
+	sweet_drive.balance = 1.0
+	sweet_drive.in_sweet_spot = true
+	sweet_drive.sidestep_tilted = true
+
+	var base_drive_res: ShotResult = ShotSolver.solve(base_drive)
+	var sweet_drive_res: ShotResult = ShotSolver.solve(sweet_drive)
+	_assert_true(sweet_drive_res.launch_velocity.length() > base_drive_res.launch_velocity.length() + 0.8,
+		"Sweet Spot + Sidestep should boost Drive launch speed (sweet=%.2f, base=%.2f)" % [sweet_drive_res.launch_velocity.length(), base_drive_res.launch_velocity.length()])
+	_assert_true(sweet_drive_res.quality == TableSpec.ShotQuality.SWEET_SPOT, "Centered Sweet Spot Drive should report SWEET_SPOT quality")
+
+	var base_chop: ShotRequest = ShotRequest.new()
+	base_chop.contact_position = Vector3(0.0, 0.92, 1.25)
+	base_chop.target_xz = Vector2(0.0, -0.95)
+	base_chop.mode = TableSpec.ShotMode.CHOP
+	base_chop.sidespin_input = 0.1
+	base_chop.topspin_input = -0.8
+	base_chop.stroke_speed = 0.70
+	base_chop.balance = 1.0
+
+	var sweet_chop: ShotRequest = ShotRequest.new()
+	sweet_chop.contact_position = base_chop.contact_position
+	sweet_chop.target_xz = base_chop.target_xz
+	sweet_chop.mode = TableSpec.ShotMode.CHOP
+	sweet_chop.sidespin_input = base_chop.sidespin_input
+	sweet_chop.topspin_input = base_chop.topspin_input
+	sweet_chop.stroke_speed = base_chop.stroke_speed
+	sweet_chop.balance = 1.0
+	sweet_chop.in_sweet_spot = true
+	sweet_chop.sidestep_tilted = true
+
+	var base_chop_res: ShotResult = ShotSolver.solve(base_chop)
+	var sweet_chop_res: ShotResult = ShotSolver.solve(sweet_chop)
+	_assert_true(sweet_chop_res.launch_spin.length() > base_chop_res.launch_spin.length() * 1.25,
+		"Sweet Spot + Sidestep should boost Chop spin (sweet=%.1f, base=%.1f)" % [sweet_chop_res.launch_spin.length(), base_chop_res.launch_spin.length()])
+
+	base_drive.timing_error = 0.19
+	sweet_drive.timing_error = 0.19
+	var late_base: ShotResult = ShotSolver.solve(base_drive)
+	var clean_sweet: ShotResult = ShotSolver.solve(sweet_drive)
+	_assert_true(late_base.quality == TableSpec.ShotQuality.LATE, "Normal Drive at timing_error=0.19 should be LATE")
+	_assert_true(clean_sweet.quality == TableSpec.ShotQuality.CLEAN or clean_sweet.quality == TableSpec.ShotQuality.SWEET_SPOT,
+		"Sweet Spot + Sidestep Drive at timing_error=0.19 should stay CLEAN/SWEET_SPOT")
+
+	sweet_drive.timing_error = 0.12
+	var sweet_wide: ShotResult = ShotSolver.solve(sweet_drive)
+	_assert_true(sweet_wide.quality == TableSpec.ShotQuality.SWEET_SPOT,
+		"Sweet Spot + Sidestep Drive at timing_error=0.12 should stay SWEET_SPOT")
+	return true
+
+
+func _test_shot_solver_error_physics_and_smash() -> bool:
+	var balanced_req: ShotRequest = ShotRequest.new()
+	balanced_req.contact_position = Vector3(0.20, 0.94, 1.15)
+	balanced_req.target_xz = Vector2(0.0, -0.90)
+	balanced_req.mode = TableSpec.ShotMode.DRIVE
+	balanced_req.sidespin_input = 0.0
+	balanced_req.topspin_input = 0.5
+	balanced_req.stroke_speed = 0.65
+	balanced_req.balance = 1.0
+
+	var off_balance_req: ShotRequest = ShotRequest.new()
+	off_balance_req.contact_position = balanced_req.contact_position
+	off_balance_req.target_xz = balanced_req.target_xz
+	off_balance_req.mode = balanced_req.mode
+	off_balance_req.sidespin_input = balanced_req.sidespin_input
+	off_balance_req.topspin_input = balanced_req.topspin_input
+	off_balance_req.stroke_speed = balanced_req.stroke_speed
+	off_balance_req.balance = 0.20
+
+	var bal_res: ShotResult = ShotSolver.solve(balanced_req)
+	var off_res: ShotResult = ShotSolver.solve(off_balance_req)
+	var bal_flight: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(balanced_req.contact_position, bal_res.launch_velocity, bal_res.launch_spin))
+	var off_flight: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(off_balance_req.contact_position, off_res.launch_velocity, off_res.launch_spin))
+
+	_assert_true(off_res.quality == TableSpec.ShotQuality.OFF_BALANCE_POPUP, "Low balance should classify as OFF_BALANCE_POPUP")
+	_assert_true(off_flight["apex_y"] > bal_flight["apex_y"] + 0.12,
+		"Low balance should cause higher pop-up apex (off=%.3f, bal=%.3f)" % [off_flight["apex_y"], bal_flight["apex_y"]])
+	var bal_err: float = (bal_flight["landing_xz"] as Vector2).distance_to(balanced_req.target_xz)
+	var off_err: float = (off_flight["landing_xz"] as Vector2).distance_to(off_balance_req.target_xz)
+	_assert_true(off_err > bal_err + 0.18, "Low balance should degrade accuracy (off_err=%.3f, bal_err=%.3f)" % [off_err, bal_err])
+
+	var mismatch_req: ShotRequest = ShotRequest.new()
+	mismatch_req.striker = TableSpec.Side.PLAYER
+	mismatch_req.contact_position = Vector3(0.0, 0.94, 1.10)
+	mismatch_req.incoming_velocity = Vector3(0.0, -0.5, 7.5)
+	mismatch_req.incoming_spin = TableSpec.spin_for_travel_direction(-260.0, 0.0, 1.0)
+	mismatch_req.target_xz = Vector2(0.0, -0.90)
+	mismatch_req.mode = TableSpec.ShotMode.DRIVE
+	mismatch_req.sidespin_input = 0.0
+	mismatch_req.topspin_input = 0.0
+	mismatch_req.stroke_speed = 0.65
+	mismatch_req.balance = 1.0
+
+	var countered_req: ShotRequest = ShotRequest.new()
+	countered_req.striker = mismatch_req.striker
+	countered_req.contact_position = mismatch_req.contact_position
+	countered_req.incoming_velocity = mismatch_req.incoming_velocity
+	countered_req.incoming_spin = mismatch_req.incoming_spin
+	countered_req.target_xz = mismatch_req.target_xz
+	countered_req.mode = TableSpec.ShotMode.DRIVE
+	countered_req.sidespin_input = 0.0
+	countered_req.topspin_input = 0.90
+	countered_req.stroke_speed = 0.65
+	countered_req.balance = 1.0
+
+	var mismatch_res: ShotResult = ShotSolver.solve(mismatch_req)
+	var countered_res: ShotResult = ShotSolver.solve(countered_req)
+	var mismatch_flight: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(mismatch_req.contact_position, mismatch_res.launch_velocity, mismatch_res.launch_spin))
+	var countered_flight: Dictionary = BallPhysics.simulate_until_first_bounce(_make_ball(countered_req.contact_position, countered_res.launch_velocity, countered_res.launch_spin))
+
+	_assert_true(mismatch_res.quality == TableSpec.ShotQuality.SPIN_MISMATCH, "Uncountered heavy backspin should classify as SPIN_MISMATCH")
+	_assert_true(mismatch_flight["net_clearance"] < countered_flight["net_clearance"] - 0.08,
+		"Uncountered backspin should pull shot lower toward net (mismatch=%.4f, countered=%.4f)" % [mismatch_flight["net_clearance"], countered_flight["net_clearance"]])
+	_assert_true(countered_res.quality == TableSpec.ShotQuality.CLEAN and not countered_flight["hit_net"],
+		"Heavy topspin Drive should counter incoming backspin cleanly")
+
+	var smash_req: ShotRequest = ShotRequest.new()
+	smash_req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.42, 0.95)
+	smash_req.target_xz = Vector2(0.15, -1.05)
+	smash_req.mode = TableSpec.ShotMode.FLAT_HIT
+	smash_req.sidespin_input = 0.0
+	smash_req.topspin_input = 0.0
+	smash_req.stroke_speed = 0.85
+	smash_req.balance = 1.0
+
+	var low_flat_req: ShotRequest = ShotRequest.new()
+	low_flat_req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.16, 1.05)
+	low_flat_req.target_xz = Vector2(0.15, -0.95)
+	low_flat_req.mode = TableSpec.ShotMode.FLAT_HIT
+	low_flat_req.sidespin_input = 0.0
+	low_flat_req.topspin_input = 0.0
+	low_flat_req.stroke_speed = 0.85
+	low_flat_req.balance = 1.0
+
+	var smash_res: ShotResult = ShotSolver.solve(smash_req)
+	var low_flat_res: ShotResult = ShotSolver.solve(low_flat_req)
+	_assert_true(smash_res.is_smash, "High-ball FLAT_HIT should set is_smash = true")
+	_assert_true(not low_flat_res.is_smash, "Low-ball FLAT_HIT should keep is_smash = false")
+	_assert_true(smash_res.launch_spin.length() < 25.0, "FLAT_HIT Smash should have minimal spin (got %.2f)" % smash_res.launch_spin.length())
+	_assert_true(smash_res.launch_velocity.length() > low_flat_res.launch_velocity.length(),
+		"Smash should launch faster than standard low FLAT_HIT")
+	return true
