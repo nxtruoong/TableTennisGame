@@ -109,29 +109,43 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 
 			TableSpec.ContactType.NET_CORD:
 				var approach_sign: float = 1.0 if p0.z > 0.0 else -1.0
+				var travel_dir_z: float = -approach_sign
 				var net_side: TableSpec.CourtSide = TableSpec.side_for_z(p0.z)
 				next_state.touched_net = true
-				if best_pos.y >= _NET_CORD_CENTER_Y:
-					var graze_span: float = maxf(_NET_CORD_TOP_Y - _NET_CORD_CENTER_Y, 0.001)
-					var graze: float = clampf((best_pos.y - _NET_CORD_CENTER_Y) / graze_span, 0.0, 1.0)
+				var cord_topspin: float = TableSpec.topspin_along_travel(hit_w, travel_dir_z)
+				var cord_sidespin: float = TableSpec.sidespin_right_rate(hit_w)
+				var spin_climb_shift: float = clampf(cord_topspin / 420.0, -0.85, 1.0) * (TableSpec.NET_CORD_RADIUS * 1.10)
+				var roll_over_y: float = _NET_CORD_CENTER_Y - spin_climb_shift
+				var side_kick_x: float = clampf(cord_sidespin * TableSpec.BALL_RADIUS * 0.16, -0.75, 0.75)
+				if best_pos.y >= roll_over_y:
+					var graze_span: float = maxf(_NET_CORD_TOP_Y - roll_over_y, 0.001)
+					var graze: float = clampf((best_pos.y - roll_over_y) / graze_span, 0.0, 1.0)
+					var topspin_drive: float = clampf(cord_topspin / 360.0, -0.4, 1.0)
+					var forward_keep: float = clampf(lerpf(0.38, 0.72, graze) + topspin_drive * 0.14, 0.25, 0.86)
 					next_state.position = Vector3(
 						best_pos.x,
 						maxf(best_pos.y, TableSpec.NET_TOP_Y + TableSpec.BALL_RADIUS * 0.5),
 						-approach_sign * 0.002
 					)
-					var upward_kick: float = TableSpec.NET_CORD_RESTITUTION * absf(hit_v.z) * lerpf(0.28, 0.12, graze)
-					next_state.velocity = Vector3(
-						hit_v.x * 0.75,
-						maxf(hit_v.y * 0.5, 0.0) + upward_kick,
-						hit_v.z * lerpf(0.38, 0.72, graze)
+					var upward_kick: float = (
+						TableSpec.NET_CORD_RESTITUTION
+						* absf(hit_v.z)
+						* lerpf(0.28, 0.12, graze)
+						* (1.0 - maxf(topspin_drive, 0.0) * 0.22)
 					)
-					next_state.spin = hit_w * 0.65
+					next_state.velocity = Vector3(
+						hit_v.x * 0.75 + side_kick_x,
+						maxf(hit_v.y * 0.5, 0.0) + upward_kick,
+						hit_v.z * forward_keep
+					)
+					next_state.spin = hit_w * (0.58 if cord_topspin > 80.0 else 0.65)
 				else:
+					var backspin_pop: float = clampf(-cord_topspin / 360.0, 0.0, 1.0)
 					next_state.position = Vector3(best_pos.x, best_pos.y, approach_sign * 0.002)
 					next_state.velocity = Vector3(
-						hit_v.x * 0.65,
-						absf(hit_v.y) * 0.4 + 0.6,
-						-hit_v.z * TableSpec.NET_CORD_RESTITUTION
+						hit_v.x * 0.65 + side_kick_x * 0.5,
+						absf(hit_v.y) * 0.4 + 0.6 + backspin_pop * 0.65,
+						-hit_v.z * TableSpec.NET_CORD_RESTITUTION * (1.0 + backspin_pop * 0.20)
 					)
 					next_state.spin = hit_w * 0.55
 				events.append(CollisionEvent.new(best_kind, net_side, best_pos, event_frac))
@@ -147,17 +161,21 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 
 				var normal: Vector3 = Vector3.UP
 				var restitution: float = TableSpec.TABLE_RESTITUTION
+				var surf_friction: float = TableSpec.TABLE_FRICTION
+				var surf_tan_rest: float = TableSpec.TABLE_TANGENTIAL_RESTITUTION
 				if best_kind == TableSpec.ContactType.TABLE_EDGE:
 					normal = _edge_normal(best_pos)
-					restitution = TableSpec.TABLE_RESTITUTION * 0.80
+					restitution = TableSpec.TABLE_RESTITUTION * 0.78
+					surf_friction = TableSpec.TABLE_FRICTION * 0.45
+					surf_tan_rest = 0.04
 
 				var bounce: Array[Vector3] = _apply_surface_bounce(
 					hit_v,
 					hit_w,
 					normal,
 					restitution,
-					TableSpec.TABLE_FRICTION,
-					TableSpec.TABLE_TANGENTIAL_RESTITUTION,
+					surf_friction,
+					surf_tan_rest,
 					true
 				)
 				next_state.position = best_pos + normal * _POS_EPS
@@ -306,6 +324,148 @@ static func simulate_until_first_bounce(
 		"crossed_net": crossed_net,
 		"net_clearance": net_clearance,
 		"apex_y": apex_y,
+		"final_state": cur,
+		"events": all_events,
+	}
+
+
+static func simulate_serve_trajectory(
+	initial_state: BallState,
+	max_time: float = 2.5,
+	dt: float = TableSpec.FIXED_DT
+) -> Dictionary:
+	var cur: BallState = initial_state.duplicate_state()
+	var striker: TableSpec.CourtSide = cur.last_hit_by
+	if striker == TableSpec.CourtSide.NONE:
+		striker = TableSpec.side_for_z(cur.position.z)
+	var receiver: TableSpec.CourtSide = (
+		TableSpec.CourtSide.OPPONENT
+		if striker == TableSpec.CourtSide.PLAYER
+		else TableSpec.CourtSide.PLAYER
+	)
+
+	var all_events: Array[CollisionEvent] = []
+	var elapsed: float = 0.0
+	var own_bounces: int = 0
+	var own_bounce_xz: Vector2 = Vector2.ZERO
+	var crossed_net: bool = false
+	var hit_net: bool = false
+	var net_contact_type: TableSpec.ContactType = TableSpec.ContactType.NONE
+	var net_clearance: float = -INF
+	var receiver_bounced: bool = false
+	var receiver_landing_pos: Vector3 = cur.position
+	var crossed_receiver_plane: bool = false
+	var receiver_plane_xz: Vector2 = Vector2(cur.position.x, cur.position.z)
+	var receiver_plane_time: float = 0.0
+
+	var max_steps: int = int(ceilf(max_time / maxf(dt, 1e-6)))
+	for _i: int in range(max_steps):
+		var prev_pos: Vector3 = cur.position
+		var res: StepResult = step(cur, dt)
+		cur = res.state
+		var next_elapsed: float = elapsed + dt
+
+		for ev: CollisionEvent in res.events:
+			all_events.append(ev)
+			if ev.contact_type == TableSpec.ContactType.NET_CORD or ev.contact_type == TableSpec.ContactType.NET_MESH:
+				hit_net = true
+				net_contact_type = ev.contact_type
+				if not crossed_net:
+					net_clearance = ev.position.y - _NET_CORD_TOP_Y
+
+		if not crossed_net and ((prev_pos.z > 0.0 and cur.position.z <= 0.0) or (prev_pos.z < 0.0 and cur.position.z >= 0.0)):
+			var frac_z: float = prev_pos.z / (prev_pos.z - cur.position.z)
+			var y_at_net: float = lerpf(prev_pos.y, cur.position.y, frac_z)
+			crossed_net = true
+			if not hit_net:
+				net_clearance = y_at_net - _NET_CORD_TOP_Y
+
+		if crossed_net and not crossed_receiver_plane and prev_pos.y >= _TABLE_PLANE_Y and cur.position.y <= _TABLE_PLANE_Y and cur.position.y < prev_pos.y:
+			var frac_y: float = clampf((prev_pos.y - _TABLE_PLANE_Y) / (prev_pos.y - cur.position.y), 0.0, 1.0)
+			var cross_pos: Vector3 = prev_pos.lerp(cur.position, frac_y)
+			crossed_receiver_plane = true
+			receiver_plane_xz = Vector2(cross_pos.x, cross_pos.z)
+			receiver_plane_time = elapsed + frac_y * dt
+
+		for ev: CollisionEvent in res.events:
+			if ev.contact_type == TableSpec.ContactType.TABLE_SURFACE or ev.contact_type == TableSpec.ContactType.TABLE_EDGE:
+				if ev.side == striker:
+					own_bounces += 1
+					if own_bounces == 1:
+						own_bounce_xz = Vector2(ev.position.x, ev.position.z)
+					elif own_bounces >= 2:
+						return {
+							"own_bounces": own_bounces,
+							"own_bounce_xz": own_bounce_xz,
+							"receiver_bounced": false,
+							"receiver_landing_xz": Vector2(ev.position.x, ev.position.z),
+							"crossed_receiver_plane": crossed_receiver_plane,
+							"receiver_plane_xz": receiver_plane_xz,
+							"receiver_plane_time": receiver_plane_time,
+							"flight_time": elapsed + ev.time_fraction * dt,
+							"hit_net": hit_net,
+							"net_contact_type": net_contact_type,
+							"crossed_net": crossed_net,
+							"net_clearance": net_clearance,
+							"final_state": cur,
+							"events": all_events,
+						}
+				elif ev.side == receiver:
+					receiver_bounced = true
+					receiver_landing_pos = ev.position
+					if not crossed_receiver_plane:
+						crossed_receiver_plane = true
+						receiver_plane_xz = Vector2(ev.position.x, ev.position.z)
+						receiver_plane_time = elapsed + ev.time_fraction * dt
+					return {
+						"own_bounces": own_bounces,
+						"own_bounce_xz": own_bounce_xz,
+						"receiver_bounced": true,
+						"receiver_landing_xz": Vector2(receiver_landing_pos.x, receiver_landing_pos.z),
+						"crossed_receiver_plane": crossed_receiver_plane,
+						"receiver_plane_xz": receiver_plane_xz,
+						"receiver_plane_time": receiver_plane_time,
+						"flight_time": elapsed + ev.time_fraction * dt,
+						"hit_net": hit_net,
+						"net_contact_type": net_contact_type,
+						"crossed_net": crossed_net,
+						"net_clearance": net_clearance,
+						"final_state": cur,
+						"events": all_events,
+					}
+			elif ev.contact_type == TableSpec.ContactType.FLOOR:
+				return {
+					"own_bounces": own_bounces,
+					"own_bounce_xz": own_bounce_xz,
+					"receiver_bounced": false,
+					"receiver_landing_xz": Vector2(ev.position.x, ev.position.z),
+					"crossed_receiver_plane": crossed_receiver_plane,
+					"receiver_plane_xz": receiver_plane_xz,
+					"receiver_plane_time": receiver_plane_time,
+					"flight_time": elapsed + ev.time_fraction * dt,
+					"hit_net": hit_net,
+					"net_contact_type": net_contact_type,
+					"crossed_net": crossed_net,
+					"net_clearance": net_clearance,
+					"final_state": cur,
+					"events": all_events,
+				}
+
+		elapsed = next_elapsed
+
+	return {
+		"own_bounces": own_bounces,
+		"own_bounce_xz": own_bounce_xz,
+		"receiver_bounced": receiver_bounced,
+		"receiver_landing_xz": Vector2(cur.position.x, cur.position.z),
+		"crossed_receiver_plane": crossed_receiver_plane,
+		"receiver_plane_xz": receiver_plane_xz,
+		"receiver_plane_time": receiver_plane_time,
+		"flight_time": elapsed,
+		"hit_net": hit_net,
+		"net_contact_type": net_contact_type,
+		"crossed_net": crossed_net,
+		"net_clearance": net_clearance,
 		"final_state": cur,
 		"events": all_events,
 	}

@@ -62,15 +62,54 @@ static func _predict_intercept_xz(ball: BallState) -> Vector2:
 		var est_z: float = clampf(ball.position.z + ball.velocity.z * t_to_line - 0.35, -2.55, -1.55)
 		return Vector2(est_x, est_z)
 
-	var sample: Dictionary = BallPhysics.simulate_until_first_bounce(ball, 1.4, TableSpec.FIXED_DT * 2.0)
-	var post_state: BallState = sample["final_state"] as BallState
-	var land_xz: Vector2 = sample["landing_xz"]
+	var post_state: BallState = null
+	var land_xz: Vector2 = Vector2.ZERO
+	if ball.is_serve and ball.bounces_player_side == 0:
+		var serve_sample: Dictionary = BallPhysics.simulate_serve_trajectory(ball, 1.8, TableSpec.FIXED_DT * 2.0)
+		post_state = serve_sample["final_state"] as BallState
+		land_xz = serve_sample["receiver_landing_xz"]
+	else:
+		var sample: Dictionary = BallPhysics.simulate_until_first_bounce(ball, 1.4, TableSpec.FIXED_DT * 2.0)
+		post_state = sample["final_state"] as BallState
+		land_xz = sample["landing_xz"]
 	var post_vx: float = post_state.velocity.x
 	var post_vz: float = minf(post_state.velocity.z, -1.5)
 	var lookahead: float = clampf((-1.45 - land_xz.y) / post_vz, 0.06, 0.32)
 	var intercept_x: float = clampf(land_xz.x + post_vx * lookahead, -1.65, 1.65)
 	var intercept_z: float = clampf(land_xz.y + post_vz * lookahead - 0.38, -2.45, -1.55)
 	return Vector2(intercept_x, intercept_z)
+
+
+static func build_serve_request(ai_state: PlayerFootworkState, point_index: int, difficulty: float = 0.75) -> ShotRequest:
+	var req: ShotRequest = ShotRequest.new()
+	req.striker = TableSpec.CourtSide.OPPONENT
+	req.contact_position = Vector3(ai_state.position_xz.x - 0.14, TableSpec.TABLE_HEIGHT + 0.24, -1.48)
+	req.in_sweet_spot = true
+	req.balance = 1.0
+	var variant: int = posmod(point_index, 3)
+	match variant:
+		0:
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.20
+			req.sidespin_input = -0.90
+			req.stroke_speed = lerpf(0.60, 0.88, difficulty)
+			req.stroke_distance = 0.35
+			req.target_xz = Vector2(0.30, 0.62)
+		1:
+			req.mode = TableSpec.ShotMode.PUSH
+			req.topspin_input = -0.92
+			req.sidespin_input = 0.35
+			req.stroke_speed = lerpf(0.55, 0.85, difficulty)
+			req.stroke_distance = 0.18
+			req.target_xz = Vector2(-0.24, 0.52)
+		_:
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.85
+			req.sidespin_input = 0.55
+			req.stroke_speed = lerpf(0.68, 0.94, difficulty)
+			req.stroke_distance = 0.88
+			req.target_xz = Vector2(0.38, 1.12)
+	return req
 
 
 static func _build_return_request(

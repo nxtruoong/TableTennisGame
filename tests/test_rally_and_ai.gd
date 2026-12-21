@@ -11,6 +11,7 @@ func run_all() -> void:
 	_run_case("rally_rules_11pt_serve_rotation_deuce_and_focus", _test_rally_rules_11pt_serve_rotation_deuce_and_focus)
 	_run_case("ai_opponent_intercepts_and_returns_player_drive", _test_ai_opponent_intercepts_and_returns_player_drive)
 	_run_case("wide_sidespin_shot_forces_ai_sidestep_or_off_balance", _test_wide_sidespin_shot_forces_ai_sidestep_or_off_balance)
+	_run_case("rally_rules_legal_serve_fault_and_let_serve_replay", _test_rally_rules_serve_and_let)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -159,4 +160,39 @@ func _test_wide_sidespin_shot_forces_ai_sidestep_or_off_balance() -> bool:
 
 	_assert_true(saw_burst_move, "Wide heavy sidespin angle must force AI to trigger SIDESTEP or DIVE")
 	_assert_true(min_ai_balance < 0.88, "Forced wide chase must drain AI balance (min_bal=%.2f)" % min_ai_balance)
+	return true
+
+
+func _test_rally_rules_serve_and_let() -> bool:
+	var rs: RallyState = RallyRules.begin_rally(RallyState.new())
+	var serve_ball: BallState = BallState.new()
+	serve_ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	serve_ball.is_serve = true
+	serve_ball.bounces_player_side = 1
+
+	var own_ev: Array[CollisionEvent] = [CollisionEvent.new(TableSpec.ContactType.TABLE_SURFACE, TableSpec.CourtSide.PLAYER, Vector3(0.0, 0.78, 0.72), 0.2)]
+	rs = RallyRules.evaluate_ball_events(rs, serve_ball, own_ev)
+	_assert_true(rs.phase == RallyState.Phase.IN_RALLY, "Single own-side serve bounce must stay IN_RALLY")
+
+	var bad_serve: BallState = BallState.new()
+	bad_serve.last_hit_by = TableSpec.CourtSide.PLAYER
+	bad_serve.is_serve = true
+	bad_serve.bounces_player_side = 0
+	bad_serve.bounces_opponent_side = 1
+	var opp_ev: Array[CollisionEvent] = [CollisionEvent.new(TableSpec.ContactType.TABLE_SURFACE, TableSpec.CourtSide.OPPONENT, Vector3(0.0, 0.78, -0.75), 0.5)]
+	var fault_rs: RallyState = RallyRules.evaluate_ball_events(rs, bad_serve, opp_ev)
+	_assert_true(fault_rs.phase == RallyState.Phase.POINT_OVER and fault_rs.opponent_score == 1,
+		"Serve skipping server own side must award fault point to receiver")
+
+	var let_ball: BallState = BallState.new()
+	let_ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	let_ball.is_serve = true
+	let_ball.bounces_player_side = 1
+	let_ball.bounces_opponent_side = 1
+	let_ball.touched_net = true
+	var let_rs: RallyState = RallyRules.evaluate_ball_events(rs, let_ball, opp_ev)
+	_assert_true(let_rs.phase == RallyState.Phase.LET_SERVE and let_rs.let_count == 1,
+		"Legal serve touching net cord must trigger LET_SERVE replay")
+	_assert_true(let_rs.player_score == 0 and let_rs.opponent_score == 0 and let_rs.server == TableSpec.CourtSide.PLAYER,
+		"LET_SERVE must keep score and server unchanged")
 	return true

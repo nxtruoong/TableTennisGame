@@ -68,6 +68,7 @@ var _last_tap_times: Dictionary = {
 var _clock_sec: float = 0.0
 var _player_hit_cooldown: float = 0.0
 var _opp_hit_cooldown: float = 0.0
+var _serve_style_index: int = 0
 
 var _camera: Camera3D = null
 var _player_rig: PlayerRigController = null
@@ -236,6 +237,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_B:
 			if _court_mode == CourtMode.SHOWCASE:
 				_toggle_backhand_preview()
+		KEY_V:
+			if _court_mode == CourtMode.AI_MATCH:
+				_serve_style_index = (_serve_style_index + 1) % 3
+				_update_hud()
 		KEY_ENTER, KEY_KP_ENTER:
 			if _court_mode == CourtMode.AI_MATCH and _rally_state.phase == RallyState.Phase.WAITING_SERVE:
 				_player_serve()
@@ -371,6 +376,10 @@ func _step_ball_once() -> void:
 			_bounce_marker.visible = true
 			if _court_mode == CourtMode.SHOWCASE:
 				_update_hud()
+		if ev.contact_type == TableSpec.ContactType.TABLE_EDGE:
+			_last_player_shot_label = "EDGE BALL!"
+		elif ev.contact_type == TableSpec.ContactType.NET_CORD:
+			_last_player_shot_label = "NET CORD!"
 		if ev.contact_type == TableSpec.ContactType.FLOOR and _post_bounce_timer < 0.0:
 			_post_bounce_timer = 0.0
 
@@ -380,6 +389,8 @@ func _step_ball_once() -> void:
 		if prev_phase == RallyState.Phase.IN_RALLY and _rally_state.phase != RallyState.Phase.IN_RALLY:
 			_point_reset_timer = 0.0
 			_ball_state.is_live = false
+			if _rally_state.phase == RallyState.Phase.LET_SERVE:
+				_last_player_shot_label = "LET SERVE! Replaying..."
 	elif _post_bounce_timer < 0.0 and (_ball_state.position.length() > 5.0 or not _ball_state.is_live):
 		_post_bounce_timer = 0.0
 
@@ -447,38 +458,51 @@ func _reset_court_positions_for_serve() -> void:
 func _player_serve() -> void:
 	var req: ShotRequest = ShotRequest.new()
 	req.striker = TableSpec.CourtSide.PLAYER
-	req.contact_position = Vector3(_player_fw.position_xz.x + 0.14, TableSpec.TABLE_HEIGHT + 0.24, _player_fw.position_xz.y - 0.36)
+	req.contact_position = Vector3(clampf(_player_fw.position_xz.x + 0.14, -0.68, 0.68), TableSpec.TABLE_HEIGHT + 0.24, 1.48)
 	req.target_xz = _aim_target_xz
-	req.mode = TableSpec.ShotMode.DRIVE
-	req.topspin_input = 0.55
-	req.sidespin_input = _current_lateral_bias() * 0.75
-	req.stroke_speed = 0.58
-	req.stroke_distance = 0.65
+	req.in_sweet_spot = true
 	req.balance = _player_fw.balance
-	var res: ShotResult = ShotSolver.solve(req)
-	_apply_shot_to_ball(req, res, TableSpec.CourtSide.PLAYER)
+	var style_name: String = "Pendulum"
+	match _serve_style_index:
+		0:
+			style_name = "Pendulum Sidespin"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.18
+			req.sidespin_input = _current_lateral_bias() if absf(_current_lateral_bias()) > 0.1 else 0.92
+			req.stroke_speed = 0.85
+			req.stroke_distance = 0.34
+		1:
+			style_name = "Short Backspin"
+			req.mode = TableSpec.ShotMode.PUSH
+			req.topspin_input = -0.95
+			req.sidespin_input = _current_lateral_bias() * 0.45
+			req.stroke_speed = 0.88
+			req.stroke_distance = 0.16
+			req.target_xz = Vector2(_aim_target_xz.x, clampf(_aim_target_xz.y, -0.60, -0.38))
+		_:
+			style_name = "Fast Long Topspin"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.92
+			req.sidespin_input = _current_lateral_bias() * 0.65
+			req.stroke_speed = 0.95
+			req.stroke_distance = 0.92
+			req.target_xz = Vector2(_aim_target_xz.x, clampf(_aim_target_xz.y, -1.24, -1.02))
+	var res: ShotResult = ShotSolver.solve_serve(req)
+	_apply_shot_to_ball(req, res, TableSpec.CourtSide.PLAYER, true)
 	_rally_state = RallyRules.begin_rally(_rally_state)
-	_last_player_shot_label = "Serve! (%.1f m/s, %.0f rad/s)" % [res.launch_velocity.length(), res.launch_spin.length()]
+	_last_player_shot_label = "%s Serve (%.1f m/s, %.0f rad/s)" % [style_name, res.launch_velocity.length(), res.launch_spin.length()]
 	if _player_rig != null:
 		_player_rig.play_action(&"serve_toss_stroke", 0.08, false)
 	_update_hud()
 
 
 func _ai_serve() -> void:
-	var req: ShotRequest = ShotRequest.new()
-	req.striker = TableSpec.CourtSide.OPPONENT
-	req.contact_position = Vector3(-0.15, TableSpec.TABLE_HEIGHT + 0.24, -1.35)
-	req.target_xz = Vector2(0.32 if (_rally_state.opponent_score % 2 == 0) else -0.32, 0.92)
-	req.mode = TableSpec.ShotMode.DRIVE
-	req.topspin_input = 0.50
-	req.sidespin_input = 0.65 if (_rally_state.opponent_score % 2 == 0) else -0.65
-	req.stroke_speed = 0.55
-	req.stroke_distance = 0.65
-	req.balance = 1.0
-	var res: ShotResult = ShotSolver.solve(req)
-	_apply_shot_to_ball(req, res, TableSpec.CourtSide.OPPONENT)
+	var pts: int = _rally_state.player_score + _rally_state.opponent_score + _rally_state.let_count
+	var req: ShotRequest = AiOpponentSim.build_serve_request(_opp_fw, pts, 0.78)
+	var res: ShotResult = ShotSolver.solve_serve(req)
+	_apply_shot_to_ball(req, res, TableSpec.CourtSide.OPPONENT, true)
 	_rally_state = RallyRules.begin_rally(_rally_state)
-	_last_player_shot_label = "AI served (read the Spin Aura!)"
+	_last_player_shot_label = "AI legal serve (own bounce -> read Spin Aura!)"
 	if _opp_rig != null:
 		_opp_rig.play_action(&"serve_toss_stroke", 0.08, false)
 	_update_hud()
@@ -617,7 +641,7 @@ func _execute_player_strike(p_eval: StrikeReachEval, mouse_y: float) -> void:
 		_player_rig.play_shot(req, res, p_eval.is_backhand)
 
 
-func _apply_shot_to_ball(req: ShotRequest, res: ShotResult, striker: TableSpec.CourtSide) -> void:
+func _apply_shot_to_ball(req: ShotRequest, res: ShotResult, striker: TableSpec.CourtSide, is_serve_shot: bool = false) -> void:
 	if _keep_ghost_trail and _trail_points.size() > 4:
 		_ghost_points = _trail_points.duplicate()
 		_ghost_color = Color(_trail_material.albedo_color.r, _trail_material.albedo_color.g, _trail_material.albedo_color.b, 0.35)
@@ -637,6 +661,7 @@ func _apply_shot_to_ball(req: ShotRequest, res: ShotResult, striker: TableSpec.C
 	_ball_state.velocity = res.launch_velocity
 	_ball_state.spin = res.launch_spin
 	_ball_state.last_hit_by = striker
+	_ball_state.is_serve = is_serve_shot
 	_ball_state.is_live = true
 
 	_target_marker.position = Vector3(req.target_xz.x, TableSpec.TABLE_HEIGHT + 0.003, req.target_xz.y)
@@ -703,7 +728,13 @@ func _sync_ball_visuals(visual_dt: float) -> void:
 
 	var aura_scale: float = 1.0 + 0.45 * SpinAura.spin_intensity(_ball_state.spin)
 	_aura_ring.scale = Vector3.ONE * aura_scale
-	if _camera != null:
+	if spin_rate > 12.0:
+		var spin_axis: Vector3 = _ball_state.spin / spin_rate
+		var ref_vec: Vector3 = Vector3.FORWARD if absf(spin_axis.dot(Vector3.UP)) > 0.92 else Vector3.UP
+		var tangent_x: Vector3 = ref_vec.cross(spin_axis).normalized()
+		var tangent_z: Vector3 = spin_axis.cross(tangent_x).normalized()
+		_aura_ring.basis = Basis(tangent_x, spin_axis, tangent_z).scaled(Vector3.ONE * aura_scale)
+	elif _camera != null:
 		var to_cam: Vector3 = _camera.global_position - _aura_ring.global_position
 		if to_cam.length_squared() > 0.0001:
 			var up_vec: Vector3 = Vector3.FORWARD if absf(to_cam.normalized().dot(Vector3.UP)) > 0.98 else Vector3.UP
@@ -1205,6 +1236,7 @@ func _update_hud() -> void:
 			if _court_mode == CourtMode.AI_MATCH
 			else "Ball Machine: %s (Press 1-9 to switch feed, R to feed now)" % _last_preset_name
 		)
+		var serve_names: Array[String] = ["Pendulum Sidespin", "Short Backspin", "Fast Long Topspin"]
 		_hud_label.text = "\n".join([
 			"Table Tennis Court | Mode [M]: %s | Camera [C]: %s" % [mode_names[_court_mode], cam_names[_camera_index]],
 			score_line,
@@ -1215,7 +1247,7 @@ func _update_hud() -> void:
 				_rally_state.focus_meter * 100.0,
 				"ON 0.45x" if _focus_enabled else "off",
 			],
-			"AI Footwork: %s (Bal %.0f%%) | Last Hit: %s" % [ai_tier, _opp_fw.balance * 100.0, _last_player_shot_label],
+			"AI Footwork: %s (Bal %.0f%%) | Serve [V]: %s | Event: %s" % [ai_tier, _opp_fw.balance * 100.0, serve_names[_serve_style_index], _last_player_shot_label],
 			"Move: [WASD] Step  [Double-Tap WASD] Sidestep  [WASD+Shift] Dive  [Mouse] Aim",
 			"Strike: [LMB] Topspin Drive  [RMB] Sidespin  [Q] Push  [F] Chop  [E] Flat/Smash  [H] Hardcore",
 		])

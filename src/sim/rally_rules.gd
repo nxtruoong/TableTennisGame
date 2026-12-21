@@ -46,36 +46,54 @@ static func evaluate_ball_events(state: RallyState, ball: BallState, events: Arr
 
 	var striker: TableSpec.CourtSide = ball.last_hit_by
 	var receiver: TableSpec.CourtSide = _other_side(striker)
+	var striker_bounces: int = (
+		ball.bounces_player_side
+		if striker == TableSpec.CourtSide.PLAYER
+		else ball.bounces_opponent_side
+	)
+	var receiver_bounces: int = (
+		ball.bounces_opponent_side
+		if receiver == TableSpec.CourtSide.OPPONENT
+		else ball.bounces_player_side
+	)
 
 	for ev: CollisionEvent in events:
 		if ev.contact_type == TableSpec.ContactType.TABLE_SURFACE or ev.contact_type == TableSpec.ContactType.TABLE_EDGE:
-			if ev.side == striker and state.rally_hits > 1:
-				return _award_point(state, receiver, "Hit own side")
-			if ev.side == receiver:
-				var receiver_bounces: int = (
-					ball.bounces_opponent_side
-					if receiver == TableSpec.CourtSide.OPPONENT
-					else ball.bounces_player_side
-				)
-				if receiver_bounces >= 2:
+			if ball.is_serve and state.rally_hits == 1:
+				if ev.side == striker:
+					if striker_bounces >= 2:
+						return _award_point(state, receiver, "Serve fault: double bounce own side")
+				elif ev.side == receiver:
+					if striker_bounces == 0:
+						return _award_point(state, receiver, "Serve fault: missed own side")
+					if ball.touched_net and receiver_bounces == 1:
+						return _call_let_serve(state)
+					if receiver_bounces >= 2:
+						return _award_point(state, striker, "Ace serve (double bounce)")
+			else:
+				if ev.side == striker:
+					return _award_point(state, receiver, "Hit own side")
+				if ev.side == receiver and receiver_bounces >= 2:
 					return _award_point(state, striker, "Double bounce winner")
 
 		elif ev.contact_type == TableSpec.ContactType.FLOOR:
-			var receiver_bounces: int = (
-				ball.bounces_opponent_side
-				if receiver == TableSpec.CourtSide.OPPONENT
-				else ball.bounces_player_side
-			)
+			if ball.is_serve and state.rally_hits == 1:
+				if striker_bounces == 1 and receiver_bounces >= 1:
+					if ball.touched_net:
+						return _call_let_serve(state)
+					return _award_point(state, striker, "Ace serve past receiver")
+				return _award_point(state, receiver, "Serve fault: missed table")
 			if receiver_bounces >= 1:
 				return _award_point(state, striker, "Clean winner past receiver")
 			return _award_point(state, receiver, "Shot missed table")
 
 	if ball.position.length() > 5.2:
-		var receiver_bounces: int = (
-			ball.bounces_opponent_side
-			if receiver == TableSpec.CourtSide.OPPONENT
-			else ball.bounces_player_side
-		)
+		if ball.is_serve and state.rally_hits == 1:
+			if striker_bounces == 1 and receiver_bounces >= 1:
+				if ball.touched_net:
+					return _call_let_serve(state)
+				return _award_point(state, striker, "Ace serve past receiver")
+			return _award_point(state, receiver, "Serve fault: out long")
 		if receiver_bounces >= 1:
 			return _award_point(state, striker, "Ball flew past receiver")
 		return _award_point(state, receiver, "Shot out long")
@@ -89,6 +107,14 @@ static func prepare_next_point(state: RallyState) -> RallyState:
 		return next
 	next.phase = RallyState.Phase.WAITING_SERVE
 	next.rally_hits = 0
+	return next
+
+
+static func _call_let_serve(state: RallyState) -> RallyState:
+	var next: RallyState = state.duplicate_state()
+	next.phase = RallyState.Phase.LET_SERVE
+	next.let_count += 1
+	next.last_point_reason = "Let serve - replay"
 	return next
 
 

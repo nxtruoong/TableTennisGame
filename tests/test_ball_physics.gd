@@ -25,6 +25,8 @@ func run_all() -> void:
 	_run_case("ghost_ball_heavy_short_backspin_check", _test_ghost_ball_heavy_short_backspin_check)
 	_run_case("racket_incoming_sidespin_deflection_and_counter", _test_racket_incoming_sidespin_deflection_and_counter)
 	_run_case("spin_continuation_pace_borrowing_and_varied_speed", _test_spin_continuation_pace_borrowing_and_varied_speed)
+	_run_case("net_cord_topspin_climbs_over_while_backspin_rebounds", _test_net_cord_spin_climb_vs_rebound)
+	_run_case("legal_serve_solver_own_side_then_receiver_side_and_spin_variants", _test_legal_serve_solver_variants)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -649,4 +651,104 @@ func _test_spin_continuation_pace_borrowing_and_varied_speed() -> bool:
 		"Slow spinny loop must still generate heavy topspin (> 300 rad/s, got %.1f)" % slow_res.launch_spin.length())
 	_assert_true(borrow_res.launch_velocity.length() > power_res.launch_velocity.length() + 0.5,
 		"Borrowing fast incoming pace must boost counter-drive speed (borrow=%.2f, power=%.2f)" % [borrow_res.launch_velocity.length(), power_res.launch_velocity.length()])
+	return true
+
+
+func _test_net_cord_spin_climb_vs_rebound() -> bool:
+	var cord_y: float = TableSpec.NET_TOP_Y - TableSpec.NET_CORD_RADIUS - 0.0025
+	var top_ball: BallState = _make_ball(
+		Vector3(0.0, cord_y, 0.08),
+		Vector3(0.0, 0.05, -8.5),
+		TableSpec.spin_for_travel_direction(380.0, 180.0, -1.0)
+	)
+	var back_ball: BallState = _make_ball(
+		Vector3(0.0, cord_y + 0.004, 0.08),
+		Vector3(0.0, 0.05, -8.5),
+		TableSpec.spin_for_travel_direction(-380.0, 0.0, -1.0)
+	)
+
+	var top_res: StepResult = BallPhysics.step(top_ball, 0.015)
+	var back_res: StepResult = BallPhysics.step(back_ball, 0.015)
+
+	_assert_true(top_res.state.touched_net and top_res.state.velocity.z < -1.0,
+		"Heavy topspin grazing mid-cord must grip and climb OVER net (vz=%.2f)" % top_res.state.velocity.z)
+	_assert_true(absf(top_res.state.velocity.x) > 0.15,
+		"Sidespin touching net cord must impart lateral cord skitter (vx=%.2f)" % top_res.state.velocity.x)
+	_assert_true(back_res.state.touched_net and back_res.state.velocity.z > 0.5,
+		"Heavy backspin touching mid-cord must bite and rebound BACKWARD (vz=%.2f)" % back_res.state.velocity.z)
+	return true
+
+
+func _test_legal_serve_solver_variants() -> bool:
+	var cases: Array[Dictionary] = [
+		{
+			"name": "player_pendulum_sidespin",
+			"striker": TableSpec.CourtSide.PLAYER,
+			"contact": Vector3(0.28, TableSpec.TABLE_HEIGHT + 0.24, 1.48),
+			"target": Vector2(-0.28, -0.58),
+			"top": 0.15,
+			"side": 0.95,
+			"speed": 0.82,
+			"dist": 0.30,
+		},
+		{
+			"name": "player_short_backspin",
+			"striker": TableSpec.CourtSide.PLAYER,
+			"contact": Vector3(0.22, TableSpec.TABLE_HEIGHT + 0.22, 1.46),
+			"target": Vector2(0.18, -0.46),
+			"top": -0.95,
+			"side": 0.30,
+			"speed": 0.85,
+			"dist": 0.15,
+		},
+		{
+			"name": "player_fast_long_topspin",
+			"striker": TableSpec.CourtSide.PLAYER,
+			"contact": Vector3(0.32, TableSpec.TABLE_HEIGHT + 0.25, 1.50),
+			"target": Vector2(-0.36, -1.16),
+			"top": 0.90,
+			"side": -0.50,
+			"speed": 0.95,
+			"dist": 0.92,
+		},
+		{
+			"name": "ai_pendulum_sidespin",
+			"striker": TableSpec.CourtSide.OPPONENT,
+			"contact": Vector3(-0.26, TableSpec.TABLE_HEIGHT + 0.24, -1.48),
+			"target": Vector2(0.30, 0.62),
+			"top": 0.20,
+			"side": -0.90,
+			"speed": 0.80,
+			"dist": 0.35,
+		},
+	]
+
+	for c: Dictionary in cases:
+		var req: ShotRequest = ShotRequest.new()
+		req.striker = c["striker"]
+		req.contact_position = c["contact"]
+		req.target_xz = c["target"]
+		req.topspin_input = c["top"]
+		req.sidespin_input = c["side"]
+		req.stroke_speed = c["speed"]
+		req.stroke_distance = c["dist"]
+		req.in_sweet_spot = true
+
+		var res: ShotResult = ShotSolver.solve_serve(req)
+		var b: BallState = BallState.new()
+		b.position = req.contact_position
+		b.velocity = res.launch_velocity
+		b.spin = res.launch_spin
+		b.last_hit_by = req.striker
+		b.is_serve = true
+
+		var traj: Dictionary = BallPhysics.simulate_serve_trajectory(b, 2.2, TableSpec.FIXED_DT)
+		var err: float = (traj["receiver_landing_xz"] as Vector2).distance_to(req.target_xz)
+		_assert_true(traj["own_bounces"] == 1,
+			"%s must bounce exactly once on server side first (got %d)" % [c["name"], traj["own_bounces"]])
+		_assert_true(traj["receiver_bounced"] and not traj["hit_net"],
+			"%s must clear net cleanly and land on receiver side (hit_net=%s, clear=%.3f)" % [c["name"], str(traj["hit_net"]), traj["net_clearance"]])
+		_assert_true(err <= 0.08,
+			"%s must land within 8cm of target (err=%.3f m, target=%s, land=%s)" % [c["name"], err, str(req.target_xz), str(traj["receiver_landing_xz"])])
+
 	return true

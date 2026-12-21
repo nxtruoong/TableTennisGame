@@ -8,6 +8,7 @@ var bounces_player_side: int = 0
 var bounces_opponent_side: int = 0
 var last_hit_by: TableSpec.CourtSide = TableSpec.CourtSide.NONE
 var touched_net: bool = false
+var is_serve: bool = false
 var is_live: bool = true
 
 
@@ -20,5 +21,6 @@ func duplicate_state() -> BallState:
 	copy.bounces_opponent_side = bounces_opponent_side
 	copy.last_hit_by = last_hit_by
 	copy.touched_net = touched_net
+	copy.is_serve = is_serve
 	copy.is_live = is_live
 	return copy
