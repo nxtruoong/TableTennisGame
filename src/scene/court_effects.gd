@@ -129,6 +129,24 @@ func spawn_bounce_ripple(pos: Vector3, color: Color, kick_xz: Vector2 = Vector2.
 		root.rotation = Vector3.ZERO
 
 
+func spawn_foot_scuff(pos_xz: Vector2, is_dive: bool = false) -> void:
+	_ensure_initialized()
+	var slot: Dictionary = _ripples[_ripple_cursor]
+	_ripple_cursor = (_ripple_cursor + 1) % _ripples.size()
+
+	var root: Node3D = slot["root"] as Node3D
+	var ring: MeshInstance3D = slot["ring"] as MeshInstance3D
+	var kick_bar: MeshInstance3D = slot["kick_bar"] as MeshInstance3D
+	root.position = Vector3(pos_xz.x, 0.006, pos_xz.y)
+	root.rotation = Vector3.ZERO
+	root.visible = true
+	ring.scale = Vector3(2.2, 1.0, 2.2)
+	kick_bar.visible = false
+	slot["age"] = 0.0
+	slot["base_color"] = Color(0.95, 0.78, 0.35) if is_dive else Color(0.70, 0.82, 0.96)
+	slot["max_scale"] = 6.2 if is_dive else 4.2
+
+
 func trigger_net_vibration(intensity: float = 1.0) -> void:
 	_net_vibe_timer = 0.55
 	_net_vibe_intensity = clampf(intensity, 0.2, 1.5)

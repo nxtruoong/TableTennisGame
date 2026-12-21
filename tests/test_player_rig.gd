@@ -20,6 +20,7 @@ func run_all() -> void:
 	_run_case("strike_zone_visual_syncs_rings_and_balance_bar", _test_strike_zone_visual_syncs)
 	_run_case("table_tennis_sfx_synthesizes_valid_pcm_streams", _test_table_tennis_sfx_streams)
 	_run_case("court_effects_ball_shadow_bounce_ripple_and_net_vibe", _test_court_effects)
+	_run_case("court_scoreboard_syncs_score_server_and_deuce", _test_court_scoreboard)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -386,4 +387,21 @@ func _test_court_effects() -> bool:
 
 	net_dummy.free()
 	fx.free()
+	return true
+
+
+func _test_court_scoreboard() -> bool:
+	var sb: CourtScoreboard = CourtScoreboard.new()
+	var rs: RallyState = RallyState.new()
+	rs.player_score = 10
+	rs.opponent_score = 10
+	rs.rally_hits = 8
+	rs.server = TableSpec.CourtSide.OPPONENT
+	sb.sync_match(rs, "Long-Pips Chopper", "1v1 AI Match", true)
+	_assert_true(sb._score_label.text == "10  -  10", "Scoreboard must display exact score 10 - 10")
+	_assert_true(sb._status_label.text.begins_with("DEUCE"), "10-10 must display DEUCE status")
+	_assert_true(sb._serve_dot_ai.material_override == sb._dot_on_mat, "AI server dot must light up when AI serves")
+	sb.sync_match(rs, "All-Round", "Showcase", false)
+	_assert_true(sb._score_label.text == "LIVE", "Non-match mode must display LIVE badge")
+	sb.free()
 	return true

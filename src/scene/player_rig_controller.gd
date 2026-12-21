@@ -122,7 +122,7 @@ func sync_footwork(fw_state: PlayerFootworkState, dt: float) -> void:
 	_ensure_initialized()
 	_stroke_lock_timer = maxf(0.0, _stroke_lock_timer - maxf(dt, 0.0))
 
-	var target_pos: Vector3 = Vector3(fw_state.position_xz.x, 0.0, fw_state.position_xz.y)
+	var target_pos: Vector3 = Vector3(fw_state.position_xz.x, fw_state.foot_plant_hop_y, fw_state.position_xz.y)
 	position = position.lerp(target_pos, clampf(1.0 - exp(-22.0 * maxf(dt, 0.0)), 0.0, 1.0))
 
 	var target_yaw: float = fw_state.facing_yaw_rad + PI
