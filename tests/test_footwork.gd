@@ -12,6 +12,7 @@ func run_all() -> void:
 	_run_case("footwork_sidestep_tilts_strike_zone_sweet_spot", _test_sidestep_tilts_strike_zone_sweet_spot)
 	_run_case("footwork_dive_extends_reach_with_balance_and_recovery_lag", _test_dive_extends_reach_with_balance_and_recovery_lag)
 	_run_case("footwork_wrong_footing_and_overreach_trigger_off_balance_stumble", _test_wrong_footing_and_overreach_trigger_off_balance_stumble)
+	_run_case("footwork_split_step_burst_and_stamina_fatigue", _test_split_step_and_stamina)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -159,4 +160,47 @@ func _test_wrong_footing_and_overreach_trigger_off_balance_stumble() -> bool:
 	var shot_res: ShotResult = ShotSolver.solve(shot_req)
 	_assert_true(shot_res.quality == TableSpec.ShotQuality.OFF_BALANCE_POPUP,
 		"Off-balance reach passed into ShotSolver must yield OFF_BALANCE_POPUP")
+	return true
+
+
+func _test_split_step_and_stamina() -> bool:
+	var s_normal: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var s_split: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+
+	var prep_cmd: FootworkInput = FootworkInput.new()
+	prep_cmd.trigger_split_step = true
+	s_split = PlayerFootworkSim.step(s_split, prep_cmd, 1.0 / 60.0)
+	_assert_true(s_split.split_step_timer > 0.25 and s_split.foot_plant_hop_y > 0.03,
+		"Split-step from balanced stance must activate timer and micro-hop")
+
+	var cut_cmd: FootworkInput = FootworkInput.new()
+	cut_cmd.move_dir_xz = Vector2(1.0, 0.0)
+	for _i: int in range(6):
+		s_normal = PlayerFootworkSim.step(s_normal, cut_cmd, 1.0 / 60.0)
+		s_split = PlayerFootworkSim.step(s_split, cut_cmd, 1.0 / 60.0)
+	_assert_true(s_split.velocity_xz.length() > s_normal.velocity_xz.length() + 0.35,
+		"Split-step must boost first-step acceleration (split=%.2f, normal=%.2f)" % [s_split.velocity_xz.length(), s_normal.velocity_xz.length()])
+
+	var fatigued: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var dive_cmd: FootworkInput = FootworkInput.new()
+	dive_cmd.move_dir_xz = Vector2(1.0, 0.0)
+	for _burst: int in range(3):
+		fatigued.dive_cooldown = 0.0
+		fatigued.tier = PlayerFootworkState.Tier.IDLE
+		dive_cmd.trigger_dive = true
+		fatigued = PlayerFootworkSim.step(fatigued, dive_cmd, 1.0 / 60.0)
+	_assert_true(fatigued.stamina < PlayerFootworkSim.LOW_STAMINA_THRESHOLD,
+		"Repeated dives must drain stamina below fatigue threshold (stam=%.2f)" % fatigued.stamina)
+
+	var fresh_bal_start: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	fresh_bal_start.balance = 0.45
+	var tired_bal_start: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	tired_bal_start.balance = 0.45
+	tired_bal_start.stamina = 0.15
+	var idle_cmd: FootworkInput = FootworkInput.new()
+	for _i: int in range(20):
+		fresh_bal_start = PlayerFootworkSim.step(fresh_bal_start, idle_cmd, 1.0 / 60.0)
+		tired_bal_start = PlayerFootworkSim.step(tired_bal_start, idle_cmd, 1.0 / 60.0)
+	_assert_true(tired_bal_start.balance < fresh_bal_start.balance - 0.06,
+		"Low stamina must visibly slow balance recovery (tired=%.2f, fresh=%.2f)" % [tired_bal_start.balance, fresh_bal_start.balance])
 	return true

@@ -14,6 +14,8 @@ func run_all() -> void:
 	_run_case("rally_rules_legal_serve_fault_and_let_serve_replay", _test_rally_rules_serve_and_let)
 	_run_case("full_ai_vs_ai_multi_point_rally_stress_test", _test_full_ai_vs_ai_stress)
 	_run_case("rally_replay_buffer_records_interpolates_and_caps_ring", _test_rally_replay_buffer)
+	_run_case("ai_archetypes_chopper_smasher_and_open_corner_targeting", _test_ai_archetypes_and_targeting)
+	_run_case("rally_stats_tracks_speed_spin_and_sweet_spot", _test_rally_stats)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -307,4 +309,54 @@ func _test_rally_replay_buffer() -> bool:
 		"Replay timeline must advance monotonically from oldest to newest sample")
 	buf.clear()
 	_assert_true(buf.is_empty(), "clear() must empty replay buffer")
+	return true
+
+
+func _test_ai_archetypes_and_targeting() -> bool:
+	var chopper_rub: RubberProfile = RubberProfile.create(RubberProfile.Archetype.LONG_PIPS_CHOPPER)
+	var smasher_rub: RubberProfile = RubberProfile.create(RubberProfile.Archetype.SPEED_SMASHER)
+
+	var ai: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.OPPONENT)
+	ai.position_xz = Vector2(0.0, -1.65)
+	var ball: BallState = BallState.new()
+	ball.position = Vector3(0.05, TableSpec.TABLE_HEIGHT + 0.28, -1.20)
+	ball.velocity = Vector3(0.0, -0.4, -8.5)
+	ball.spin = TableSpec.spin_for_travel_direction(320.0, 0.0, -1.0)
+	ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	ball.bounces_opponent_side = 1
+
+	var player_wide_right: Vector2 = Vector2(0.65, 1.78)
+	var chop_dec: Dictionary = AiOpponentSim.decide(ai, ball, 4, 0.85, player_wide_right, chopper_rub)
+	var smash_dec: Dictionary = AiOpponentSim.decide(ai, ball, 4, 0.85, player_wide_right, smasher_rub)
+
+	_assert_true(chop_dec["should_strike"] and (chop_dec["shot_request"] as ShotRequest).mode == TableSpec.ShotMode.CHOP,
+		"Long-Pips Chopper AI must chop heavy incoming topspin")
+	_assert_true(smash_dec["should_strike"] and (smash_dec["shot_request"] as ShotRequest).mode == TableSpec.ShotMode.FLAT_HIT,
+		"Carbon Speed Smasher AI must aggressively flat-attack mid-high ball")
+	var targeted_x: float = (chop_dec["shot_request"] as ShotRequest).target_xz.x
+	_assert_true(targeted_x < -0.35,
+		"AI facing player camped wide right (+0.65) must attack open left corner (target_x=%.2f)" % targeted_x)
+	return true
+
+
+func _test_rally_stats() -> bool:
+	var st: RallyStats = RallyStats.new()
+	var sweet_res: ShotResult = ShotResult.new()
+	sweet_res.quality = TableSpec.ShotQuality.SWEET_SPOT
+	sweet_res.launch_velocity = Vector3(0.0, 0.0, -20.0)
+	sweet_res.launch_spin = Vector3(314.159, 0.0, 0.0)
+	var off_res: ShotResult = ShotResult.new()
+	off_res.quality = TableSpec.ShotQuality.OFF_BALANCE_POPUP
+	off_res.launch_velocity = Vector3(0.0, 0.0, -7.0)
+
+	st.record_shot(TableSpec.CourtSide.PLAYER, sweet_res, 5)
+	st.record_shot(TableSpec.CourtSide.PLAYER, off_res, 6)
+	st.record_shot(TableSpec.CourtSide.OPPONENT, off_res, 7)
+	st.record_event(CollisionEvent.new(TableSpec.ContactType.TABLE_EDGE, TableSpec.CourtSide.OPPONENT, Vector3.ZERO, 0.5))
+
+	_assert_true(absf(st.sweet_spot_percent() - 50.0) < 0.1, "1 of 2 sweet spot hits must equal 50%")
+	_assert_true(absf(st.max_speed_kmh() - 72.0) < 0.2, "20 m/s must report 72 km/h")
+	_assert_true(absf(st.max_spin_rps() - 50.0) < 0.2, "314.159 rad/s must report 50 rev/s")
+	_assert_true(st.ai_stumbles_forced == 1 and st.edge_balls == 1 and st.longest_rally_hits == 7,
+		"RallyStats must track AI stumbles forced, edge balls, and longest rally")
 	return true

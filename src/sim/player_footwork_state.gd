@@ -26,6 +26,9 @@ var body_lean_deg: Vector2 = Vector2.ZERO
 var recommended_action: StringName = &"idle_ready"
 var last_reach_ratio: float = 0.0
 var wrong_footed_timer: float = 0.0
+var stamina: float = 1.0
+var split_step_timer: float = 0.0
+var foot_plant_hop_y: float = 0.0
 
 
 func duplicate_state() -> PlayerFootworkState:
@@ -46,4 +49,7 @@ func duplicate_state() -> PlayerFootworkState:
 	copy.recommended_action = recommended_action
 	copy.last_reach_ratio = last_reach_ratio
 	copy.wrong_footed_timer = wrong_footed_timer
+	copy.stamina = stamina
+	copy.split_step_timer = split_step_timer
+	copy.foot_plant_hop_y = foot_plant_hop_y
 	return copy

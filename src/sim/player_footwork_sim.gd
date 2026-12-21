@@ -33,6 +33,14 @@ const BALANCE_RECOVER_IDLE: float = 0.82
 const BALANCE_RECOVER_MOVE: float = 0.46
 const BALANCE_RECOVER_RECOVERY: float = 0.65
 
+const SPLIT_STEP_DURATION: float = 0.36
+const STAMINA_SIDESTEP_COST: float = 0.14
+const STAMINA_DIVE_COST: float = 0.34
+const STAMINA_STUMBLE_COST: float = 0.12
+const STAMINA_RECOVER_IDLE: float = 0.36
+const STAMINA_RECOVER_MOVE: float = 0.14
+const LOW_STAMINA_THRESHOLD: float = 0.45
+
 const COMFORT_REACH_RADIUS: float = 0.80
 const MAX_NORMAL_REACH_RADIUS: float = 1.24
 const MAX_DIVE_REACH_RADIUS: float = 1.68
@@ -69,6 +77,8 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 	if next.sidestep_tilt_timer <= 0.0:
 		next.sidestep_tilt_dir = 0.0
 	next.wrong_footed_timer = maxf(0.0, next.wrong_footed_timer - dt)
+	next.split_step_timer = maxf(0.0, next.split_step_timer - dt)
+	next.foot_plant_hop_y = maxf(0.0, next.foot_plant_hop_y - 0.36 * dt)
 
 	var move_in: Vector2 = cmd.move_dir_xz
 	if move_in.length() > 1.0:
@@ -84,6 +94,26 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 		var yaw_diff: float = wrapf(raw_yaw - base_yaw, -PI, PI)
 		next.facing_yaw_rad = base_yaw + clampf(yaw_diff, -0.45, 0.45)
 
+	if (
+		cmd.trigger_split_step
+		and (next.tier == PlayerFootworkState.Tier.IDLE or (next.tier == PlayerFootworkState.Tier.NORMAL_STEP and next.velocity_xz.length() < 1.25))
+		and next.balance >= 0.65
+		and next.split_step_timer <= 0.05
+	):
+		next.split_step_timer = SPLIT_STEP_DURATION
+		next.foot_plant_hop_y = 0.055
+
+	var stamina_scale: float = (
+		lerpf(0.58, 1.0, next.stamina / LOW_STAMINA_THRESHOLD)
+		if next.stamina < LOW_STAMINA_THRESHOLD
+		else 1.0
+	)
+	var sidestep_spd_eff: float = (
+		SIDESTEP_SPEED
+		* (1.10 if next.split_step_timer > 0.0 else 1.0)
+		* (lerpf(0.86, 1.0, next.stamina / LOW_STAMINA_THRESHOLD) if next.stamina < LOW_STAMINA_THRESHOLD else 1.0)
+	)
+
 	if cmd.trigger_dive and next.dive_cooldown <= 0.0 and next.tier != PlayerFootworkState.Tier.DIVE and next.tier != PlayerFootworkState.Tier.STUMBLE:
 		var dive_dir: Vector2 = move_in.normalized() if move_in.length() > 0.1 else Vector2(right_x, 0.0)
 		next.tier = PlayerFootworkState.Tier.DIVE
@@ -92,6 +122,8 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 		next.burst_dir_xz = dive_dir
 		next.velocity_xz = dive_dir * DIVE_SPEED
 		next.balance = maxf(0.12, next.balance - DIVE_BALANCE_COST)
+		next.stamina = maxf(0.08, next.stamina - STAMINA_DIVE_COST)
+		next.foot_plant_hop_y = 0.065
 		next.sidestep_tilt_timer = 0.0
 		next.sidestep_tilt_dir = 0.0
 	elif (
@@ -104,9 +136,12 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 		next.tier_timer = SIDESTEP_DURATION
 		next.sidestep_cooldown = SIDESTEP_COOLDOWN
 		next.burst_dir_xz = side_dir
-		next.velocity_xz = side_dir * SIDESTEP_SPEED
-		var cost: float = SIDESTEP_BALANCE_COST + (SIDESTEP_FATIGUE_EXTRA_COST if next.balance < 0.62 else 0.0)
+		next.velocity_xz = side_dir * sidestep_spd_eff
+		var base_cost: float = SIDESTEP_BALANCE_COST * (0.70 if next.split_step_timer > 0.0 else 1.0)
+		var cost: float = base_cost + (SIDESTEP_FATIGUE_EXTRA_COST if next.balance < 0.62 else 0.0)
 		next.balance = maxf(0.18, next.balance - cost)
+		next.stamina = maxf(0.08, next.stamina - STAMINA_SIDESTEP_COST)
+		next.foot_plant_hop_y = 0.045
 		var local_side_x: float = side_dir.x * right_x
 		if absf(local_side_x) >= 0.45:
 			next.sidestep_tilt_timer = SIDESTEP_TILT_WINDOW
@@ -114,6 +149,7 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 		if next.balance < OFF_BALANCE_THRESHOLD:
 			next.tier = PlayerFootworkState.Tier.STUMBLE
 			next.tier_timer = STUMBLE_DURATION
+			next.stamina = maxf(0.08, next.stamina - STAMINA_STUMBLE_COST)
 			next.sidestep_tilt_timer = 0.0
 
 	match next.tier:
@@ -128,7 +164,7 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 		PlayerFootworkState.Tier.SIDESTEP:
 			next.tier_timer -= dt
 			var progress: float = 1.0 - clampf(next.tier_timer / SIDESTEP_DURATION, 0.0, 1.0)
-			next.velocity_xz = next.burst_dir_xz * lerpf(SIDESTEP_SPEED, NORMAL_MAX_SPEED * 0.72, progress)
+			next.velocity_xz = next.burst_dir_xz * lerpf(sidestep_spd_eff, NORMAL_MAX_SPEED * 0.72, progress)
 			if next.tier_timer <= 0.0:
 				next.tier = PlayerFootworkState.Tier.NORMAL_STEP if move_in.length() > 0.1 else PlayerFootworkState.Tier.IDLE
 
@@ -136,7 +172,8 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 			next.tier_timer -= dt
 			var rec_target: Vector2 = move_in * RECOVERY_MAX_SPEED
 			next.velocity_xz = next.velocity_xz.move_toward(rec_target, GROUND_DECEL * 0.65 * dt)
-			next.balance = minf(1.0, next.balance + BALANCE_RECOVER_RECOVERY * dt)
+			next.balance = minf(1.0, next.balance + BALANCE_RECOVER_RECOVERY * stamina_scale * dt)
+			next.stamina = minf(1.0, next.stamina + STAMINA_RECOVER_MOVE * dt)
 			if next.tier_timer <= 0.0:
 				next.tier = PlayerFootworkState.Tier.NORMAL_STEP if move_in.length() > 0.1 else PlayerFootworkState.Tier.IDLE
 
@@ -144,7 +181,8 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 			next.tier_timer -= dt
 			var st_target: Vector2 = move_in * STUMBLE_MAX_SPEED
 			next.velocity_xz = next.velocity_xz.move_toward(st_target, GROUND_DECEL * 0.55 * dt)
-			next.balance = minf(1.0, next.balance + BALANCE_RECOVER_RECOVERY * 0.85 * dt)
+			next.balance = minf(1.0, next.balance + BALANCE_RECOVER_RECOVERY * 0.85 * stamina_scale * dt)
+			next.stamina = minf(1.0, next.stamina + STAMINA_RECOVER_MOVE * 0.6 * dt)
 			if next.tier_timer <= 0.0:
 				next.tier = PlayerFootworkState.Tier.NORMAL_STEP if move_in.length() > 0.1 else PlayerFootworkState.Tier.IDLE
 
@@ -154,28 +192,34 @@ static func step(state: PlayerFootworkState, cmd: FootworkInput, dt: float) -> P
 				var reversal_dot: float = next.velocity_xz.normalized().dot(move_in.normalized())
 				if reversal_dot <= WRONG_FOOT_DOT_THRESHOLD and next.wrong_footed_timer <= 0.0:
 					var severity: float = clampf((prev_speed - WRONG_FOOT_MIN_SPEED) / 2.2, 0.0, 1.0)
-					var wf_cost: float = lerpf(0.16, 0.30, severity)
+					var wf_cost: float = lerpf(0.16, 0.30, severity) * (0.65 if next.split_step_timer > 0.0 else 1.0)
 					next.balance = maxf(0.15, next.balance - wf_cost)
 					next.wrong_footed_timer = WRONG_FOOT_STUN_DURATION
 					if next.balance < OFF_BALANCE_THRESHOLD:
 						next.tier = PlayerFootworkState.Tier.STUMBLE
 						next.tier_timer = STUMBLE_DURATION
+						next.stamina = maxf(0.08, next.stamina - STAMINA_STUMBLE_COST)
 						next.sidestep_tilt_timer = 0.0
 
 			if next.tier != PlayerFootworkState.Tier.STUMBLE:
 				var max_spd: float = AIM_LOCK_MAX_SPEED if cmd.aim_locked else NORMAL_MAX_SPEED
+				if next.split_step_timer > 0.0:
+					max_spd *= 1.12
 				if next.wrong_footed_timer > 0.0:
 					max_spd *= 0.65
 				var target_vel: Vector2 = move_in * max_spd
-				var accel_rate: float = (NORMAL_ACCEL * (0.58 if next.wrong_footed_timer > 0.0 else 1.0)) if move_in.length() > 0.05 else GROUND_DECEL
+				var split_accel_mult: float = 1.32 if next.split_step_timer > 0.0 else 1.0
+				var accel_rate: float = (NORMAL_ACCEL * split_accel_mult * (0.58 if next.wrong_footed_timer > 0.0 else 1.0)) if move_in.length() > 0.05 else GROUND_DECEL
 				next.velocity_xz = next.velocity_xz.move_toward(target_vel, accel_rate * dt)
 				if next.velocity_xz.length() > 0.18:
 					next.tier = PlayerFootworkState.Tier.NORMAL_STEP
-					var rec_rate: float = BALANCE_RECOVER_MOVE * (0.45 if next.wrong_footed_timer > 0.0 else 1.0)
+					var rec_rate: float = BALANCE_RECOVER_MOVE * stamina_scale * (0.45 if next.wrong_footed_timer > 0.0 else 1.0)
 					next.balance = minf(1.0, next.balance + rec_rate * dt)
+					next.stamina = minf(1.0, next.stamina + STAMINA_RECOVER_MOVE * dt)
 				else:
 					next.tier = PlayerFootworkState.Tier.IDLE
-					next.balance = minf(1.0, next.balance + BALANCE_RECOVER_IDLE * dt)
+					next.balance = minf(1.0, next.balance + BALANCE_RECOVER_IDLE * stamina_scale * dt)
+					next.stamina = minf(1.0, next.stamina + STAMINA_RECOVER_IDLE * dt)
 
 	next.position_xz = _clamp_to_court(next.position_xz + next.velocity_xz * dt, next.side)
 	next.body_lean_deg = _compute_body_lean(next, right_x, fwd_z)
@@ -221,7 +265,8 @@ static func evaluate_contact(state: PlayerFootworkState, ball_pos: Vector3) -> S
 		var reach_span: float = maxf(eval.max_reach_radius - COMFORT_REACH_RADIUS, 0.20)
 		var over: float = clampf((dist_from_center - COMFORT_REACH_RADIUS) / reach_span, 0.0, 1.0)
 		var wf_extra: float = 0.14 if state.wrong_footed_timer > 0.0 else 0.0
-		eval.stretch_balance_cost = over * 0.48 + wf_extra
+		var fatigue_extra: float = 0.09 if state.stamina < LOW_STAMINA_THRESHOLD else 0.0
+		eval.stretch_balance_cost = over * 0.48 + wf_extra + fatigue_extra
 	else:
 		eval.stretch_balance_cost = 0.0
 
