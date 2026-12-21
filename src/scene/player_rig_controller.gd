@@ -123,10 +123,10 @@ func set_spin_tilt(
 	return tilt_deg
 
 
-func set_speed_scale(scale: float) -> void:
+func set_speed_scale(playback_scale: float) -> void:
 	_ensure_initialized()
 	if _animation_player != null:
-		_animation_player.speed_scale = maxf(scale, 0.0)
+		_animation_player.speed_scale = maxf(playback_scale, 0.0)
 
 
 func set_body_silhouette_alpha(alpha: float) -> void:
