@@ -1,0 +1,181 @@
+class_name PlayerRigController
+extends Node3D
+
+const _RIG_SCENE: PackedScene = preload("res://assets/characters/player_rigged.glb")
+const _RETURN_TO_IDLE_BLEND: float = 0.18
+
+var _initialized: bool = false
+var _rig_instance: Node3D = null
+var _skeleton: Skeleton3D = null
+var _animation_player: AnimationPlayer = null
+var _player_body: MeshInstance3D = null
+var _joola_racket: MeshInstance3D = null
+var _tilt_modifier: RacketTiltModifier = null
+var _body_silhouette_material: StandardMaterial3D = null
+var _current_action: StringName = &"idle_ready"
+var _hold_loop_override: bool = false
+
+
+func _ready() -> void:
+	_ensure_initialized()
+
+
+func _ensure_initialized() -> void:
+	if _initialized:
+		return
+	_initialized = true
+	_rig_instance = _RIG_SCENE.instantiate() as Node3D
+	add_child(_rig_instance)
+
+	_skeleton = _rig_instance.find_child("Skeleton3D", true, false) as Skeleton3D
+	_animation_player = _rig_instance.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	_player_body = _rig_instance.find_child("PlayerBody", true, false) as MeshInstance3D
+	_joola_racket = _rig_instance.find_child("JoolaRacket", true, false) as MeshInstance3D
+
+	if _skeleton != null:
+		_tilt_modifier = RacketTiltModifier.new()
+		_tilt_modifier.name = "RacketTiltModifier"
+		_tilt_modifier.bone_name = "RacketTilt"
+		_skeleton.add_child(_tilt_modifier)
+
+	_prepare_silhouette_material()
+	_configure_animation_loops()
+
+	if _animation_player != null:
+		_animation_player.animation_finished.connect(_on_animation_finished)
+		play_action(&"idle_ready", 0.0, false)
+
+
+func _prepare_silhouette_material() -> void:
+	if _player_body == null:
+		return
+	var source_mat: Material = null
+	if _player_body.mesh != null and _player_body.mesh.get_surface_count() > 0:
+		source_mat = _player_body.mesh.surface_get_material(0)
+	if source_mat is StandardMaterial3D:
+		_body_silhouette_material = (source_mat as StandardMaterial3D).duplicate() as StandardMaterial3D
+	else:
+		_body_silhouette_material = StandardMaterial3D.new()
+	_body_silhouette_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_body_silhouette_material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_OPAQUE_ONLY
+
+
+func _configure_animation_loops() -> void:
+	if _animation_player == null:
+		return
+	for anim_name_str: String in _animation_player.get_animation_list():
+		var anim_name: StringName = StringName(anim_name_str)
+		var anim: Animation = _animation_player.get_animation(anim_name)
+		if anim == null:
+			continue
+		anim.loop_mode = Animation.LOOP_LINEAR if RacketTiltSolver.is_looping_action(anim_name) else Animation.LOOP_NONE
+
+
+func play_action(action_name: StringName, blend_time: float = 0.12, loop_override: bool = false) -> void:
+	_ensure_initialized()
+	if _animation_player == null or not _animation_player.has_animation(action_name):
+		return
+	_hold_loop_override = loop_override
+	var should_restart: bool = (
+		_animation_player.current_animation == String(action_name)
+		and not RacketTiltSolver.is_looping_action(action_name)
+	)
+	_current_action = action_name
+	_animation_player.play(action_name, maxf(blend_time, 0.0))
+	if should_restart:
+		_animation_player.seek(0.0, true)
+
+
+func play_shot(req: ShotRequest, res: ShotResult, is_backhand: bool = false) -> StringName:
+	_ensure_initialized()
+	var is_smash: bool = res != null and res.is_smash
+	set_spin_tilt(req.mode, req.topspin_input, req.sidespin_input, is_backhand, is_smash, false)
+	var action_name: StringName = RacketTiltSolver.action_for_shot(
+		req.mode,
+		req.topspin_input,
+		req.sidespin_input,
+		req.stroke_distance,
+		is_backhand,
+		is_smash
+	)
+	if res != null and res.quality == TableSpec.ShotQuality.OFF_BALANCE_POPUP:
+		action_name = &"off_balance_stumble"
+	play_action(action_name, 0.10, false)
+	return action_name
+
+
+func set_spin_tilt(
+	mode: TableSpec.ShotMode,
+	topspin_input: float,
+	sidespin_input: float,
+	is_backhand: bool = false,
+	is_smash: bool = false,
+	immediate: bool = false
+) -> Vector3:
+	_ensure_initialized()
+	var tilt_deg: Vector3 = RacketTiltSolver.solve_tilt_degrees(mode, topspin_input, sidespin_input, is_backhand, is_smash)
+	if _tilt_modifier != null:
+		if immediate:
+			_tilt_modifier.apply_tilt_immediate(tilt_deg, 1.0)
+		else:
+			_tilt_modifier.override_weight = 1.0
+			_tilt_modifier.target_tilt_degrees = tilt_deg
+	return tilt_deg
+
+
+func set_speed_scale(scale: float) -> void:
+	_ensure_initialized()
+	if _animation_player != null:
+		_animation_player.speed_scale = maxf(scale, 0.0)
+
+
+func set_body_silhouette_alpha(alpha: float) -> void:
+	_ensure_initialized()
+	if _player_body == null:
+		return
+	var clamped: float = clampf(alpha, 0.0, 1.0)
+	if clamped >= 0.99:
+		_player_body.material_override = null
+		return
+	if _body_silhouette_material == null:
+		_prepare_silhouette_material()
+	_body_silhouette_material.albedo_color = Color(0.72, 0.82, 0.96, clamped)
+	_player_body.material_override = _body_silhouette_material
+
+
+func get_skeleton() -> Skeleton3D:
+	_ensure_initialized()
+	return _skeleton
+
+
+func get_animation_player() -> AnimationPlayer:
+	_ensure_initialized()
+	return _animation_player
+
+
+func get_tilt_modifier() -> RacketTiltModifier:
+	_ensure_initialized()
+	return _tilt_modifier
+
+
+func get_current_action() -> StringName:
+	_ensure_initialized()
+	return _current_action
+
+
+func get_current_tilt_degrees() -> Vector3:
+	_ensure_initialized()
+	if _tilt_modifier == null:
+		return Vector3.ZERO
+	return _tilt_modifier.current_tilt_degrees
+
+
+func _on_animation_finished(anim_name: StringName) -> void:
+	if _animation_player == null:
+		return
+	if _hold_loop_override and anim_name == _current_action:
+		_animation_player.play(_current_action, 0.08)
+		return
+	if not RacketTiltSolver.is_looping_action(anim_name):
+		_current_action = &"idle_ready"
+		_animation_player.play(&"idle_ready", _RETURN_TO_IDLE_BLEND)

@@ -1,10 +1,11 @@
 class_name SpinVisualizer
 extends Node3D
 
-const _HUMAN_MESH_SCENE: PackedScene = preload("res://simple_male_humanoid_body_-_by_jeanx.glb")
 const _FOCUS_TIME_SCALE: float = 0.45
 const _MAX_TRAIL_POINTS: int = 320
 const _AUTO_RESET_DELAY: float = 1.6
+const _BEHIND_CAMERA_BODY_ALPHA: float = 0.42
+const _SPIN_INPUT_STEP: float = 0.25
 
 var _ball_state: BallState = BallState.new()
 var _sim_accumulator: float = 0.0
@@ -15,12 +16,24 @@ var _camera_index: int = 0
 var _current_preset: int = 1
 var _post_bounce_timer: float = -1.0
 var _active_shot_dir_z: float = -1.0
+var _last_request: ShotRequest = null
 var _last_result: ShotResult = null
 var _last_preset_name: String = ""
 var _first_bounce_pos: Vector3 = Vector3.ZERO
 var _recorded_first_bounce: bool = false
 
+var _action_index: int = 0
+var _manual_topspin: float = 0.0
+var _manual_sidespin: float = 0.0
+var _is_backhand_preview: bool = false
+var _inspect_action_locked: bool = false
+var _manual_spin_locked: bool = false
+var _last_hud_action: StringName = &""
+var _last_hud_tilt: Vector3 = Vector3.ZERO
+
 var _camera: Camera3D = null
+var _player_rig: PlayerRigController = null
+var _opp_rig: PlayerRigController = null
 var _ball_root: Node3D = null
 var _ball_mesh: MeshInstance3D = null
 var _aura_ring: MeshInstance3D = null
@@ -56,30 +69,31 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	match key_event.keycode:
 		KEY_1:
-			_fire_preset(1)
+			_fire_preset(1, true, true)
 		KEY_2:
-			_fire_preset(2)
+			_fire_preset(2, true, true)
 		KEY_3:
-			_fire_preset(3)
+			_fire_preset(3, true, true)
 		KEY_4:
-			_fire_preset(4)
+			_fire_preset(4, true, true)
 		KEY_5:
-			_fire_preset(5)
+			_fire_preset(5, true, true)
 		KEY_6:
-			_fire_preset(6)
+			_fire_preset(6, true, true)
 		KEY_7:
-			_fire_preset(7)
+			_fire_preset(7, true, true)
 		KEY_8:
-			_fire_preset(8)
+			_fire_preset(8, true, true)
 		KEY_9:
-			_fire_preset(9)
+			_fire_preset(9, true, true)
 		KEY_R:
-			_fire_preset(_current_preset)
+			_fire_preset(_current_preset, true, true)
 		KEY_SPACE:
 			_focus_enabled = not _focus_enabled
+			_sync_rig_speed_scale()
 			_update_hud()
 		KEY_C:
-			_camera_index = (_camera_index + 1) % 3
+			_camera_index = (_camera_index + 1) % 4
 			_apply_camera_preset()
 			_update_hud()
 		KEY_H:
@@ -92,6 +106,22 @@ func _unhandled_input(event: InputEvent) -> void:
 				_ghost_points.clear()
 				_rebuild_trail(_ghost_mesh, _ghost_points)
 			_update_hud()
+		KEY_BRACKETLEFT:
+			_cycle_rig_action(-1)
+		KEY_BRACKETRIGHT:
+			_cycle_rig_action(1)
+		KEY_UP:
+			_adjust_manual_spin(_SPIN_INPUT_STEP, 0.0)
+		KEY_DOWN:
+			_adjust_manual_spin(-_SPIN_INPUT_STEP, 0.0)
+		KEY_RIGHT:
+			_adjust_manual_spin(0.0, _SPIN_INPUT_STEP)
+		KEY_LEFT:
+			_adjust_manual_spin(0.0, -_SPIN_INPUT_STEP)
+		KEY_0, KEY_KP_0:
+			_reset_manual_spin()
+		KEY_B:
+			_toggle_backhand_preview()
 
 
 func _process(delta: float) -> void:
@@ -106,10 +136,16 @@ func _process(delta: float) -> void:
 
 	_sync_ball_visuals(delta * sim_scale)
 
+	if _player_rig != null:
+		var current_action: StringName = _player_rig.get_current_action()
+		var current_tilt: Vector3 = _player_rig.get_current_tilt_degrees()
+		if current_action != _last_hud_action or current_tilt.distance_squared_to(_last_hud_tilt) > 0.0025:
+			_update_hud()
+
 	if _post_bounce_timer >= 0.0:
 		_post_bounce_timer += delta
 		if _post_bounce_timer >= _AUTO_RESET_DELAY:
-			_fire_preset(_current_preset, false)
+			_fire_preset(_current_preset, false, false)
 
 
 func _step_ball_once() -> void:
@@ -152,7 +188,11 @@ func _sync_ball_visuals(visual_dt: float) -> void:
 			_aura_ring.rotate_object_local(Vector3.RIGHT, PI * 0.5)
 
 
-func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true) -> void:
+func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true, clear_inspector_locks: bool = true) -> void:
+	if clear_inspector_locks:
+		_inspect_action_locked = false
+		_manual_spin_locked = false
+
 	if save_previous_as_ghost and _keep_ghost_trail and _trail_points.size() > 4:
 		_ghost_points = _trail_points.duplicate()
 		_ghost_color = Color(_trail_material.albedo_color.r, _trail_material.albedo_color.g, _trail_material.albedo_color.b, 0.35)
@@ -246,8 +286,22 @@ func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true) -> void:
 			req.stroke_speed = 0.55
 			req.target_xz = Vector2(0.0, -0.95)
 
+	_last_request = req
 	_last_result = ShotSolver.solve(req)
 	_active_shot_dir_z = -1.0
+
+	if _player_rig != null:
+		if not _inspect_action_locked and not _manual_spin_locked:
+			var played_action: StringName = _player_rig.play_shot(req, _last_result, _is_backhand_preview)
+			var found_idx: int = RacketTiltSolver.EXPECTED_ACTIONS.find(played_action)
+			if found_idx >= 0:
+				_action_index = found_idx
+			_manual_topspin = req.topspin_input
+			_manual_sidespin = req.sidespin_input
+		elif not _manual_spin_locked:
+			_player_rig.set_spin_tilt(req.mode, req.topspin_input, req.sidespin_input, _is_backhand_preview, _last_result.is_smash, false)
+			_manual_topspin = req.topspin_input
+			_manual_sidespin = req.sidespin_input
 
 	_ball_state = BallState.new()
 	_ball_state.position = req.contact_position
@@ -381,25 +435,88 @@ func _build_court() -> void:
 
 
 func _build_players() -> void:
-	var player_body: Node3D = _HUMAN_MESH_SCENE.instantiate() as Node3D
-	player_body.position = Vector3(0.28, 0.0, 1.80)
-	player_body.rotation_degrees = Vector3(0.0, 180.0, 0.0)
-	_apply_silhouette_fade(player_body, 0.32)
-	add_child(player_body)
+	_player_rig = PlayerRigController.new()
+	_player_rig.name = "PlayerRigController"
+	_player_rig.position = Vector3(0.18, 0.0, 1.72)
+	_player_rig.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+	add_child(_player_rig)
 
-	var opp_body: Node3D = _HUMAN_MESH_SCENE.instantiate() as Node3D
-	opp_body.position = Vector3(-0.18, 0.0, -1.80)
-	add_child(opp_body)
+	_opp_rig = PlayerRigController.new()
+	_opp_rig.name = "OpponentRigController"
+	_opp_rig.position = Vector3(-0.18, 0.0, -1.72)
+	_opp_rig.rotation_degrees = Vector3.ZERO
+	add_child(_opp_rig)
+	_opp_rig.set_body_silhouette_alpha(1.0)
+	_sync_rig_speed_scale()
 
 
-func _apply_silhouette_fade(root: Node, alpha: float) -> void:
-	var mat: StandardMaterial3D = StandardMaterial3D.new()
-	mat.albedo_color = Color(0.70, 0.80, 0.95, alpha)
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	for child: Node in root.get_children():
-		if child is MeshInstance3D:
-			(child as MeshInstance3D).material_override = mat
-		_apply_silhouette_fade(child, alpha)
+func _sync_rig_speed_scale() -> void:
+	var sim_scale: float = _FOCUS_TIME_SCALE if _focus_enabled else 1.0
+	if _player_rig != null:
+		_player_rig.set_speed_scale(sim_scale)
+	if _opp_rig != null:
+		_opp_rig.set_speed_scale(sim_scale)
+
+
+func _cycle_rig_action(step: int) -> void:
+	if _player_rig == null:
+		return
+	var total: int = RacketTiltSolver.EXPECTED_ACTIONS.size()
+	_action_index = posmod(_action_index + step, total)
+	_inspect_action_locked = true
+	var action_name: StringName = RacketTiltSolver.EXPECTED_ACTIONS[_action_index]
+	_player_rig.play_action(action_name, 0.12, true)
+	_update_hud()
+
+
+func _adjust_manual_spin(delta_topspin: float, delta_sidespin: float) -> void:
+	_manual_topspin = snappedf(clampf(_manual_topspin + delta_topspin, -1.0, 1.0), _SPIN_INPUT_STEP)
+	_manual_sidespin = snappedf(clampf(_manual_sidespin + delta_sidespin, -1.0, 1.0), _SPIN_INPUT_STEP)
+	_manual_spin_locked = true
+	_apply_manual_spin_tilt()
+	_update_hud()
+
+
+func _reset_manual_spin() -> void:
+	_manual_topspin = 0.0
+	_manual_sidespin = 0.0
+	_manual_spin_locked = true
+	_apply_manual_spin_tilt()
+	_update_hud()
+
+
+func _toggle_backhand_preview() -> void:
+	_is_backhand_preview = not _is_backhand_preview
+	if _player_rig != null:
+		if _manual_spin_locked:
+			_apply_manual_spin_tilt()
+		elif _last_request != null and _last_result != null:
+			if _inspect_action_locked:
+				_player_rig.set_spin_tilt(
+					_last_request.mode,
+					_last_request.topspin_input,
+					_last_request.sidespin_input,
+					_is_backhand_preview,
+					_last_result.is_smash,
+					false
+				)
+			else:
+				var played_action: StringName = _player_rig.play_shot(_last_request, _last_result, _is_backhand_preview)
+				var found_idx: int = RacketTiltSolver.EXPECTED_ACTIONS.find(played_action)
+				if found_idx >= 0:
+					_action_index = found_idx
+	_update_hud()
+
+
+func _apply_manual_spin_tilt() -> void:
+	if _player_rig == null:
+		return
+	var mode: TableSpec.ShotMode = TableSpec.ShotMode.FLAT_HIT
+	if _manual_topspin > 0.01:
+		mode = TableSpec.ShotMode.DRIVE
+	elif _manual_topspin < -0.01:
+		mode = TableSpec.ShotMode.CHOP
+	_player_rig.set_spin_tilt(mode, _manual_topspin, _manual_sidespin, _is_backhand_preview, false, false)
 
 
 func _build_ball_and_trails() -> void:
@@ -489,6 +606,11 @@ func _apply_camera_preset() -> void:
 		2:
 			_camera.position = Vector3(0.0, 3.65, 0.01)
 			_camera.look_at(Vector3(0.0, TableSpec.TABLE_HEIGHT, 0.0), Vector3.UP)
+		3:
+			_camera.position = Vector3(0.82, 1.32, 0.58)
+			_camera.look_at(Vector3(0.22, 0.96, 1.52), Vector3.UP)
+	if _player_rig != null:
+		_player_rig.set_body_silhouette_alpha(_BEHIND_CAMERA_BODY_ALPHA if _camera_index == 0 else 1.0)
 
 
 func _build_hud() -> void:
@@ -513,15 +635,28 @@ func _build_hud() -> void:
 func _update_hud() -> void:
 	if _hud_label == null or _last_result == null:
 		return
-	var cam_names: Array[String] = ["Behind Player", "Side Broadcast (Dip/Float)", "Top-Down (Sidespin Curve)"]
+	var cam_names: Array[String] = [
+		"Behind Player",
+		"Side Broadcast",
+		"Top-Down Curve",
+		"Player & Racket Close-Up",
+	]
 	var speed_ms: float = _last_result.launch_velocity.length()
 	var spin_rads: float = _last_result.launch_spin.length()
 	var bounce_text: String = "in flight"
 	if _recorded_first_bounce:
 		bounce_text = "(%.2f, %.2f) m" % [_first_bounce_pos.x, _first_bounce_pos.z]
 
+	var current_action: StringName = _player_rig.get_current_action() if _player_rig != null else &"idle_ready"
+	var tilt_deg: Vector3 = _player_rig.get_current_tilt_degrees() if _player_rig != null else Vector3.ZERO
+	_last_hud_action = current_action
+	_last_hud_tilt = tilt_deg
+	var display_action_idx: int = RacketTiltSolver.EXPECTED_ACTIONS.find(current_action)
+	if display_action_idx < 0:
+		display_action_idx = _action_index
+
 	_hud_label.text = "\n".join([
-		"Table Tennis Spin Visualizer (BallPhysics + ShotSolver)",
+		"Table Tennis Spin Visualizer (BallPhysics + ShotSolver + PlayerRig)",
 		"Shot: %s | Quality: %s | Smash: %s" % [
 			_last_preset_name,
 			TableSpec.ShotQuality.keys()[_last_result.quality],
@@ -533,14 +668,27 @@ func _update_hud() -> void:
 			_last_result.net_clearance,
 			bounce_text,
 		],
-		"Camera [C]: %s | Focus [Space]: %s | Hardcore [H]: %s | Ghost Trail [G]: %s" % [
+		"Action [ [ / ] ]: %s (%d/%d) | Hand [B]: %s | Spin Input: (top=%+.2f, side=%+.2f)" % [
+			String(current_action),
+			display_action_idx + 1,
+			RacketTiltSolver.EXPECTED_ACTIONS.size(),
+			"Backhand" if _is_backhand_preview else "Forehand",
+			_manual_topspin,
+			_manual_sidespin,
+		],
+		"RacketTilt (x, y, z): (%+.1f, %+.1f, %+.1f) deg | Camera [C]: %s | Focus [Space]: %s" % [
+			tilt_deg.x,
+			tilt_deg.y,
+			tilt_deg.z,
 			cam_names[_camera_index],
 			"ON (0.45x)" if _focus_enabled else "OFF",
+		],
+		"Hardcore [H]: %s | Ghost Trail [G]: %s | Rig Inspector: [ [ / ] ] Actions  [Arrows / 0] Spin Tilt  [B] Hand" % [
 			"ON (no aura)" if _hardcore_enabled else "OFF",
 			"ON" if _keep_ghost_trail else "OFF",
 		],
-		"Keys: [1] Topspin  [2] Backspin Chop  [3] Right Sidespin  [4] Left Sidespin  [5] Compound",
-		"      [6] Short Push  [7] Long Push  [8] High Smash  [9] Zero-Spin Ref  [R] Replay",
+		"Shots: [1] Topspin  [2] Backspin Chop  [3] Right Sidespin  [4] Left Sidespin  [5] Compound",
+		"       [6] Short Push  [7] Long Push  [8] High Smash  [9] Zero-Spin Ref  [R] Replay",
 	])
 
 
