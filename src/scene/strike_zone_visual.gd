@@ -7,6 +7,10 @@ var _sweet_disc: MeshInstance3D = null
 var _sweet_mat: StandardMaterial3D = null
 var _balance_bar: MeshInstance3D = null
 var _balance_mat: StandardMaterial3D = null
+var _stamina_bar: MeshInstance3D = null
+var _stamina_mat: StandardMaterial3D = null
+var _split_ring: MeshInstance3D = null
+var _split_mat: StandardMaterial3D = null
 
 
 func _ready() -> void:
@@ -63,6 +67,34 @@ func _build_meshes() -> void:
 	_balance_bar.material_override = _balance_mat
 	add_child(_balance_bar)
 
+	_stamina_bar = MeshInstance3D.new()
+	var stam_box: BoxMesh = BoxMesh.new()
+	stam_box.size = Vector3(0.72, 0.005, 0.032)
+	_stamina_bar.mesh = stam_box
+	_stamina_bar.position = Vector3(0.0, 0.011, 0.53)
+	_stamina_mat = StandardMaterial3D.new()
+	_stamina_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_stamina_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_stamina_mat.albedo_color = Color(0.26, 0.76, 1.0, 0.80)
+	_stamina_bar.material_override = _stamina_mat
+	add_child(_stamina_bar)
+
+	_split_ring = MeshInstance3D.new()
+	var split_torus: TorusMesh = TorusMesh.new()
+	split_torus.inner_radius = 0.28
+	split_torus.outer_radius = 0.32
+	split_torus.rings = 32
+	split_torus.ring_segments = 8
+	_split_ring.mesh = split_torus
+	_split_ring.position.y = 0.014
+	_split_ring.visible = false
+	_split_mat = StandardMaterial3D.new()
+	_split_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_split_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_split_mat.albedo_color = Color(1.0, 0.96, 0.72, 0.75)
+	_split_ring.material_override = _split_mat
+	add_child(_split_ring)
+
 
 func sync_state(fw_state: PlayerFootworkState, eval: StrikeReachEval) -> void:
 	_ensure_meshes()
@@ -106,3 +138,21 @@ func sync_state(fw_state: PlayerFootworkState, eval: StrikeReachEval) -> void:
 	var bar_z: float = 0.46 if fw_state.side == TableSpec.CourtSide.PLAYER else -0.46
 	_balance_bar.position = Vector3(0.0, 0.012, bar_z)
 	_balance_mat.albedo_color = bar_color
+
+	var stam_frac: float = clampf(fw_state.stamina, 0.05, 1.0)
+	_stamina_bar.scale = Vector3(stam_frac, 1.0, 1.0)
+	_stamina_bar.position = Vector3(0.0, 0.011, bar_z + (0.065 if fw_state.side == TableSpec.CourtSide.PLAYER else -0.065))
+	_stamina_mat.albedo_color = (
+		Color(1.0, 0.62, 0.18, 0.88)
+		if fw_state.stamina < PlayerFootworkSim.LOW_STAMINA_THRESHOLD
+		else Color(0.26, 0.76, 1.0, 0.80)
+	)
+
+	if fw_state.split_step_timer > 0.0:
+		var u_split: float = 1.0 - clampf(fw_state.split_step_timer / PlayerFootworkSim.SPLIT_STEP_DURATION, 0.0, 1.0)
+		_split_ring.visible = true
+		var s_pulse: float = lerpf(0.85, 1.45, u_split)
+		_split_ring.scale = Vector3(s_pulse, 1.0, s_pulse)
+		_split_mat.albedo_color = Color(1.0, 0.96, 0.72, (1.0 - u_split) * 0.82)
+	else:
+		_split_ring.visible = false

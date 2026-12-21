@@ -118,12 +118,18 @@ func sync_match(rally: RallyState, ai_style_name: String, mode_label: String, is
 		return
 
 	_header_label.text = "PLAYER  vs  %s" % ai_style_name.to_upper()
-	_score_label.text = "%d  -  %d" % [rally.player_score, rally.opponent_score]
+	if rally.games_to_win > 1:
+		_score_label.text = "(%d) %d - %d (%d)" % [rally.player_games, rally.player_score, rally.opponent_score, rally.opponent_games]
+	else:
+		_score_label.text = "%d  -  %d" % [rally.player_score, rally.opponent_score]
 	_serve_dot_player.material_override = _dot_on_mat if rally.server == TableSpec.CourtSide.PLAYER else _dot_off_mat
 	_serve_dot_ai.material_override = _dot_on_mat if rally.server == TableSpec.CourtSide.OPPONENT else _dot_off_mat
 
 	if rally.phase == RallyState.Phase.MATCH_OVER:
 		_status_label.text = "WINNER: %s" % TableSpec.CourtSide.keys()[rally.winner]
+		_status_label.modulate = Color("#4CE890")
+	elif rally.phase == RallyState.Phase.GAME_OVER:
+		_status_label.text = "GAME SET (%d-%d)" % [rally.player_games, rally.opponent_games]
 		_status_label.modulate = Color("#4CE890")
 	elif rally.phase == RallyState.Phase.LET_SERVE:
 		_status_label.text = "LET SERVE"

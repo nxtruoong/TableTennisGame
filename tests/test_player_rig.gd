@@ -21,6 +21,7 @@ func run_all() -> void:
 	_run_case("table_tennis_sfx_synthesizes_valid_pcm_streams", _test_table_tennis_sfx_streams)
 	_run_case("court_effects_ball_shadow_bounce_ripple_and_net_vibe", _test_court_effects)
 	_run_case("court_scoreboard_syncs_score_server_and_deuce", _test_court_scoreboard)
+	_run_case("court_callouts_spawns_rises_fades_and_respects_hardcore", _test_court_callouts)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -404,4 +405,21 @@ func _test_court_scoreboard() -> bool:
 	sb.sync_match(rs, "All-Round", "Showcase", false)
 	_assert_true(sb._score_label.text == "LIVE", "Non-match mode must display LIVE badge")
 	sb.free()
+	return true
+
+
+func _test_court_callouts() -> bool:
+	var co: CourtCallouts = CourtCallouts.new()
+	co.spawn("SWEET SPOT!", Vector3(0.0, 1.0, 1.0), Color.GOLD, 1.1)
+	var lbl: Label3D = co._slots[0]["label"] as Label3D
+	var start_y: float = lbl.position.y
+	_assert_true(lbl.visible and lbl.text == "SWEET SPOT!", "spawn must display world-space callout")
+	co.step_callouts(0.45)
+	_assert_true(lbl.position.y > start_y + 0.15, "step_callouts must animate upward rise")
+	co.step_callouts(0.70)
+	_assert_true(not lbl.visible, "Callout must auto-hide after lifetime")
+	co.set_enabled(false)
+	co.spawn("BLOCKED", Vector3.ZERO, Color.RED)
+	_assert_true(not (co._slots[1]["label"] as Label3D).visible, "Hardcore mode disable must suppress callouts")
+	co.free()
 	return true
