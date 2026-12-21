@@ -24,13 +24,14 @@ Press `Q`, `E`, or `R` to latch your readiness Stance until changed. The rendere
 - **Fast Normal Footwork & Dive**: Move freely with `WASD` (crisp base speed scaled by the persisted `Move Speed 1-10` slider) and lunge with `WASD + Shift` for a desperate `Dive` (1.48x Strike Zone reach with Balance/Stamina cost). Press `Alt` for a first-step `Split-Step`.
 - **Free Movement During Serving**: In `Human vs AI`, move freely with `WASD` while preparing your serve, during your serve toss (the ball tracks your live hand position behind the baseline), and while positioning to receive the AI's serve.
 - **Opponent Shot + Spin Pop-Ups**: Whenever the opponent hits a return, serves, or feeds a Practice shot, a color-coded world-space pop-up displays the exact Shot Type and Spin Type (e.g. `DRIVE | TOP + RIGHT SIDE`, `CHOP | HEAVY BACKSPIN`, `SERVE (SHORT) | BACKSPIN`), hidden automatically in Hardcore Mode (`[H]`).
-- **2.0-Second Post-Point Advance**: Points resolve immediately on double bounces, faults, or balls dropping below play level outside the table, then advance to the next serve exactly 2.0 seconds later while the ball naturally bounces and rolls out.
+- **2.0-Second Post-Point Advance**: Points resolve immediately on double bounces, faults, balls dropping below play level outside the table, balls exiting court bounds, or balls settling on the table, then advance to the next serve exactly 2.0 seconds later while the ball naturally settles. The 3D scoreboard and HUD switch cleanly between `PLAYER POINT!` / `AI POINT!` and `YOUR SERVE` / `AI SERVING` (keeping `DEUCE` visible at 10-10).
 - **Spin Chords** (Hold = Aim Lock; Active Swipe or Release = Contact; No Auto-Hit):
   - `MB5` (`XBUTTON2`): Topspin
   - `MB4` (`XBUTTON1`): Backspin
-  - `LMB`: Left Sidespin (also initiates serve toss when waiting to serve)
+  - `LMB`: Left Sidespin
   - `RMB`: Right Sidespin
   - `MMB`: Flat (neutralizes vertical spin)
+  - Any mouse spin button (or `Enter`) initiates the player's serve toss when waiting to serve in `Human vs AI`.
 - **Swipe Direction & Speed**: Upward swipe attacks (`DRIVE` / `FLAT_HIT`, stripping forbidden Backspin); downward swipe chops (`CHOP`, stripping forbidden Topspin). Swipe speed is measured over a rolling 85 ms window in `px/sec` (`SLOW`, `MED`, `FAST`).
 - **Configurable Shot Ball Speeds (`[Tab]`)**: All 10 configuration dials persist in `user://game_config.cfg`: Core Controls (`Game Speed`, `Move Speed`, `Swipe Sensitivity`, `Timing Strictness`) and Ball Speeds by Shot Type (`Topspin Drive` calmer default 4/10, `Sidespin Drive`, `Chop`, `Push`, `Flat / Smash`, and `Serve`) plus a `Reset Defaults` button.
 
@@ -50,7 +51,7 @@ Press `Q`, `E`, or `R` to latch your readiness Stance until changed. The rendere
 | Desperate Dive (1.48x Strike Zone reach, high balance and stamina cost) | `W A S D` + `Shift` |
 | Split-Step (first-step acceleration burst) | `Alt` |
 | Aim Target on Opponent Table | Mouse Move |
-| Serve Toss (when waiting to serve in Human vs AI) | `LMB` or `Enter` |
+| Serve Toss (when waiting to serve in Human vs AI) | Any Mouse Button (`LMB` / `RMB` / `MMB` / `MB4` / `MB5`) or `Enter` |
 | Spin Chords + Active Swipe / Release to Strike | `MB5` Top / `MB4` Back / `LMB` Left / `RMB` Right / `MMB` Flat |
 | Focus Mode (0.45x slow-motion + FOV zoom, charged by Sweet Spot hits) | `Space` |
 | Select Practice Single Shots & Combinations | Top-Right Practice Panel, `X`, or `1`-`9` |
