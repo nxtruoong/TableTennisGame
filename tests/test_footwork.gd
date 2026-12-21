@@ -1,0 +1,162 @@
+class_name TestFootwork
+extends RefCounted
+
+var passed: int = 0
+var failed: int = 0
+var failures: Array[String] = []
+var _case_assertions: int = 0
+
+
+func run_all() -> void:
+	_run_case("footwork_normal_step_and_table_exclusion", _test_normal_step_and_table_exclusion)
+	_run_case("footwork_sidestep_tilts_strike_zone_sweet_spot", _test_sidestep_tilts_strike_zone_sweet_spot)
+	_run_case("footwork_dive_extends_reach_with_balance_and_recovery_lag", _test_dive_extends_reach_with_balance_and_recovery_lag)
+	_run_case("footwork_wrong_footing_and_overreach_trigger_off_balance_stumble", _test_wrong_footing_and_overreach_trigger_off_balance_stumble)
+
+
+func _run_case(case_name: String, fn: Callable) -> void:
+	var before_failures: int = failures.size()
+	_case_assertions = 0
+	var completed: Variant = fn.call()
+	if completed != true:
+		failures.append("Test function aborted abnormally before completion")
+	elif _case_assertions == 0:
+		failures.append("Test function executed zero assertions")
+	if failures.size() == before_failures:
+		passed += 1
+		print("[PASS] %s (%d assertions)" % [case_name, _case_assertions])
+	else:
+		failed += 1
+		print("[FAIL] %s" % case_name)
+		for i: int in range(before_failures, failures.size()):
+			print("       - %s" % failures[i])
+
+
+func _assert_true(condition: bool, message: String) -> void:
+	_case_assertions += 1
+	if not condition:
+		failures.append(message)
+
+
+func _test_normal_step_and_table_exclusion() -> bool:
+	var s: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var start_pos: Vector2 = s.position_xz
+
+	var inp: FootworkInput = FootworkInput.new()
+	inp.move_dir_xz = Vector2(0.0, -1.0)
+	for _i: int in range(60):
+		s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
+
+	_assert_true(s.position_xz.y >= PlayerFootworkSim.TABLE_KEEP_OUT_Z - 1e-4,
+		"Player stepping forward behind table must stop outside baseline keep-out (z=%.3f)" % s.position_xz.y)
+	_assert_true(s.recommended_action == &"walk_forward",
+		"Forward stepping should select walk_forward, got %s" % String(s.recommended_action))
+	_assert_true(s.balance >= 0.99, "Normal stepping should maintain full balance")
+
+	inp.move_dir_xz = Vector2(1.0, 0.0)
+	for _i: int in range(45):
+		s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
+	_assert_true(s.position_xz.x > start_pos.x + 0.8, "Lateral stepping right should move +X smoothly")
+	_assert_true(s.recommended_action == &"walk_right", "Right stepping should select walk_right")
+
+	inp.move_dir_xz = Vector2(0.0, -1.0)
+	for _i: int in range(45):
+		s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
+	_assert_true(s.position_xz.y < TableSpec.HALF_LENGTH,
+		"Outside table sideline, player should be allowed to step forward beside the table (z=%.3f)" % s.position_xz.y)
+	return true
+
+
+func _test_sidestep_tilts_strike_zone_sweet_spot() -> bool:
+	var s: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var ball_wide_right: Vector3 = Vector3(s.position_xz.x + 0.72, 0.94, s.position_xz.y - 0.50)
+	var before_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, ball_wide_right)
+
+	var inp: FootworkInput = FootworkInput.new()
+	inp.move_dir_xz = Vector2(1.0, 0.0)
+	inp.trigger_sidestep = true
+	s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
+
+	_assert_true(s.tier == PlayerFootworkState.Tier.SIDESTEP, "Double-tap sidestep must enter SIDESTEP tier")
+	_assert_true(s.recommended_action == &"sidestep_right", "Right sidestep must recommend sidestep_right")
+	_assert_true(s.sidestep_tilt_timer > 0.25 and s.sidestep_tilt_dir > 0.0, "Right sidestep must tilt Strike Zone right")
+	_assert_true(s.balance < 1.0 and s.balance >= 0.75, "Single sidestep must cost mild balance without stumbling (bal=%.2f)" % s.balance)
+
+	inp.trigger_sidestep = false
+	for _i: int in range(8):
+		s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
+
+	var wide_ball_after: Vector3 = Vector3(s.position_xz.x + 0.52, 0.94, s.position_xz.y - 0.50)
+	var after_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, wide_ball_after)
+	_assert_true(not before_eval.sidestep_tilted and after_eval.sidestep_tilted,
+		"Sidestep must activate sidestep_tilted window for ShotRequest")
+	_assert_true(after_eval.in_sweet_spot,
+		"Tilted sidestep Strike Zone must capture wide-right ball cleanly inside Sweet Spot")
+	return true
+
+
+func _test_dive_extends_reach_with_balance_and_recovery_lag() -> bool:
+	var s: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var desperate_ball: Vector3 = Vector3(s.position_xz.x + 1.48, 0.85, s.position_xz.y - 0.35)
+	var normal_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, desperate_ball)
+	_assert_true(not normal_eval.reachable, "1.52 m wide ball must be out of normal standing reach")
+
+	var inp: FootworkInput = FootworkInput.new()
+	inp.move_dir_xz = Vector2(1.0, 0.0)
+	inp.trigger_dive = true
+	s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
+
+	_assert_true(s.tier == PlayerFootworkState.Tier.DIVE, "Dive trigger must enter DIVE tier")
+	_assert_true(s.recommended_action == &"dive_right", "Right dive must select dive_right")
+	_assert_true(s.balance < 0.50, "Dive must incur heavy balance drop (bal=%.2f)" % s.balance)
+
+	var dive_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, desperate_ball)
+	_assert_true(dive_eval.reachable, "DIVE tier must extend reach to save wide 1.52 m ball")
+	_assert_true(dive_eval.effective_balance < PlayerFootworkSim.OFF_BALANCE_THRESHOLD,
+		"Diving stretch contact must drop effective balance into off-balance pop-up territory")
+
+	inp.trigger_dive = false
+	for _i: int in range(20):
+		s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
+	_assert_true(s.tier == PlayerFootworkState.Tier.RECOVERY,
+		"Dive completion must enter RECOVERY lag state")
+	_assert_true(s.velocity_xz.length() < PlayerFootworkSim.NORMAL_MAX_SPEED,
+		"Recovery lag must throttle player speed while regaining footing")
+	return true
+
+
+func _test_wrong_footing_and_overreach_trigger_off_balance_stumble() -> bool:
+	var s: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.PLAYER)
+	var inp: FootworkInput = FootworkInput.new()
+	inp.move_dir_xz = Vector2(-1.0, 0.0)
+	for _i: int in range(18):
+		s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
+
+	var bal_before_cut: float = s.balance
+	inp.move_dir_xz = Vector2(1.0, 0.0)
+	s = PlayerFootworkSim.step(s, inp, 1.0 / 60.0)
+	_assert_true(s.wrong_footed_timer > 0.10, "Abrupt high-speed direction reversal must trigger wrong-footing")
+	_assert_true(s.balance < bal_before_cut - 0.12,
+		"Wrong-footing must drain balance (before=%.2f, after=%.2f)" % [bal_before_cut, s.balance])
+
+	var overreach_ball: Vector3 = Vector3(s.position_xz.x + 1.15, 0.88, s.position_xz.y - 0.20)
+	var reach_eval: StrikeReachEval = PlayerFootworkSim.evaluate_contact(s, overreach_ball)
+	_assert_true(reach_eval.reachable and reach_eval.stretch_balance_cost > 0.20,
+		"Over-reaching past comfort radius must apply stretch balance cost (cost=%.2f)" % reach_eval.stretch_balance_cost)
+	_assert_true(reach_eval.triggers_stumble, "Wrong-footed over-reach must trigger off-balance stumble")
+
+	var post_contact: PlayerFootworkState = PlayerFootworkSim.apply_contact_result(s, reach_eval)
+	_assert_true(post_contact.tier == PlayerFootworkState.Tier.STUMBLE,
+		"apply_contact_result must transition off-balance player into STUMBLE")
+	_assert_true(post_contact.recommended_action == &"off_balance_stumble",
+		"STUMBLE must recommend off_balance_stumble animation")
+
+	var shot_req: ShotRequest = ShotRequest.new()
+	shot_req.contact_position = overreach_ball
+	shot_req.target_xz = Vector2(0.0, -0.90)
+	shot_req.mode = TableSpec.ShotMode.DRIVE
+	shot_req.balance = reach_eval.effective_balance
+	var shot_res: ShotResult = ShotSolver.solve(shot_req)
+	_assert_true(shot_res.quality == TableSpec.ShotQuality.OFF_BALANCE_POPUP,
+		"Off-balance reach passed into ShotSolver must yield OFF_BALANCE_POPUP")
+	return true
