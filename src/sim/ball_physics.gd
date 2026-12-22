@@ -170,13 +170,16 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 					surf_friction = TableSpec.TABLE_FRICTION * 0.45
 					surf_tan_rest = 0.04
 
-				var bounce: Array[Vector3] = _apply_surface_bounce(
+				var bounce: Array[Vector3] = apply_surface_impulse(
 					hit_v,
 					hit_w,
 					normal,
 					restitution,
 					surf_friction,
 					surf_tan_rest,
+					TableSpec.TABLE_RESTITUTION_SPEED_DROP,
+					0.72,
+					_SLIP_FRICTION_GAIN,
 					true
 				)
 				next_state.position = best_pos + normal * _POS_EPS
@@ -192,13 +195,16 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 					next_state.velocity = Vector3(hit_v.x * 0.85, 0.0, hit_v.z * 0.85)
 					next_state.spin = hit_w * 0.85
 				else:
-					var floor_bounce: Array[Vector3] = _apply_surface_bounce(
+					var floor_bounce: Array[Vector3] = apply_surface_impulse(
 						hit_v,
 						hit_w,
 						Vector3.UP,
 						TableSpec.FLOOR_RESTITUTION,
 						_FLOOR_FRICTION,
 						0.0,
+						0.0,
+						TableSpec.FLOOR_RESTITUTION,
+						_SLIP_FRICTION_GAIN,
 						false
 					)
 					next_state.position = best_pos + Vector3.UP * _POS_EPS
@@ -589,14 +595,17 @@ static func _edge_normal(hit_pos: Vector3) -> Vector3:
 	return (Vector3.UP + tilt).normalized()
 
 
-static func _apply_surface_bounce(
+static func apply_surface_impulse(
 	vel: Vector3,
 	spin: Vector3,
 	normal: Vector3,
 	restitution: float,
 	friction: float,
 	tangential_restitution: float = 0.0,
-	apply_speed_restitution: bool = false
+	restitution_speed_drop: float = 0.0,
+	min_restitution: float = 0.65,
+	slip_friction_gain: float = 0.0,
+	apply_spin_vertical_shift: bool = false
 ) -> Array[Vector3]:
 	var v_n: float = vel.dot(normal)
 	if v_n >= 0.0:
@@ -604,10 +613,10 @@ static func _apply_surface_bounce(
 
 	var impact_speed_n: float = -v_n
 	var eff_restitution: float = restitution
-	if apply_speed_restitution:
+	if restitution_speed_drop > 0.0:
 		eff_restitution = clampf(
-			restitution - TableSpec.TABLE_RESTITUTION_SPEED_DROP * impact_speed_n,
-			0.72,
+			restitution - restitution_speed_drop * impact_speed_n,
+			min_restitution,
 			restitution + 0.02
 		)
 
@@ -616,7 +625,7 @@ static func _apply_surface_bounce(
 	var spin_surface_vel: Vector3 = spin.cross(r)
 	spin_surface_vel -= normal * spin_surface_vel.dot(normal)
 
-	if apply_speed_restitution and v_tan.length() > 0.25:
+	if apply_spin_vertical_shift and v_tan.length() > 0.25:
 		var travel_dir: Vector3 = v_tan.normalized()
 		var spin_alignment: float = clampf((-spin_surface_vel.dot(travel_dir)) / 9.0, -1.0, 1.0)
 		eff_restitution = clampf(eff_restitution * (1.0 - _SPIN_VERTICAL_BOUNCE_SHIFT * spin_alignment), 0.68, 0.94)
@@ -629,7 +638,7 @@ static func _apply_surface_bounce(
 	var j_t: Vector3 = Vector3.ZERO
 	if slip_speed > 1e-6:
 		var j_stick: float = (1.0 + tangential_restitution) * _HOLLOW_SPHERE_TANGENTIAL_MASS * slip_speed
-		var slip_grip: float = 1.0 + _SLIP_FRICTION_GAIN * clampf(slip_speed / _SLIP_FRICTION_REF_SPEED, 0.0, 1.6)
+		var slip_grip: float = 1.0 + slip_friction_gain * clampf(slip_speed / _SLIP_FRICTION_REF_SPEED, 0.0, 1.6)
 		var j_max: float = friction * slip_grip * j_n
 		j_t = -(v_slip / slip_speed) * minf(j_stick, j_max)
 

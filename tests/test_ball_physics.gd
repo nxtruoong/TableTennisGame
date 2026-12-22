@@ -16,6 +16,8 @@ func run_all() -> void:
 	_run_case("spin_parameter_magnus_and_saturation", _test_spin_parameter_magnus_and_saturation)
 	_run_case("airspeed_scaled_spin_decay", _test_airspeed_scaled_spin_decay)
 	_run_case("spin_dependent_drag", _test_spin_dependent_drag)
+	_run_case("racket_contact_restitution_and_swing_speed", _test_racket_contact_restitution_and_swing_speed)
+	_run_case("racket_contact_incoming_spin_and_rubbers", _test_racket_contact_incoming_spin_and_rubbers)
 	_run_case("spin_coupled_bounce_friction", _test_spin_coupled_bounce_friction)
 	_run_case("swept_table_bounce_35ms_and_floor", _test_swept_table_bounce_35ms_and_floor)
 	_run_case("net_mesh_and_net_cord", _test_net_mesh_and_net_cord)
@@ -222,6 +224,94 @@ func _test_spin_dependent_drag() -> bool:
 		"Higher SP must mildly raise aerodynamic drag (spin_drop=%.3f, flat_drop=%.3f)" % [spin_drop, flat_drop])
 	_assert_true(spin_drop < flat_drop * 1.45,
 		"Spin drag increase must remain mild (spin_drop=%.3f, flat_drop=%.3f)" % [spin_drop, flat_drop])
+	return true
+
+
+func _test_racket_contact_restitution_and_swing_speed() -> bool:
+	var all_round: RubberProfile = RubberProfile.create(RubberProfile.Archetype.ALL_ROUND)
+	var normal: Vector3 = Vector3(0.0, 0.0, -1.0)
+	var v_in: Vector3 = Vector3(0.0, 0.0, 8.0)
+
+	var slow_strike: RacketStrike = RacketStrike.from_rubber(normal, Vector3(0.0, 0.0, -4.0), Vector3.ZERO, all_round)
+	var fast_strike: RacketStrike = RacketStrike.from_rubber(normal, Vector3(0.0, 0.0, -16.0), Vector3.ZERO, all_round)
+
+	var slow_out: RacketContact.Outcome = RacketContact.resolve(v_in, Vector3.ZERO, slow_strike)
+	var fast_out: RacketContact.Outcome = RacketContact.resolve(v_in, Vector3.ZERO, fast_strike)
+	var fast_out_repeat: RacketContact.Outcome = RacketContact.resolve(v_in, Vector3.ZERO, fast_strike)
+
+	_assert_true(slow_out.did_contact and fast_out.did_contact, "Opposing racket motion must register contact")
+	_assert_true(fast_out.velocity.length() > slow_out.velocity.length() + 12.0,
+		"Faster swing must launch a faster ball (fast=%.2f, slow=%.2f)" % [fast_out.velocity.length(), slow_out.velocity.length()])
+	var e_slow: float = (-(slow_out.velocity.z - slow_strike.racket_velocity.z)) / slow_out.normal_impact_speed
+	var e_fast: float = (-(fast_out.velocity.z - fast_strike.racket_velocity.z)) / fast_out.normal_impact_speed
+	_assert_true(e_slow > 0.72 and e_slow < 0.90, "Slow normal restitution must stay in realistic range (e=%.3f)" % e_slow)
+	_assert_true(e_fast < e_slow - 0.02,
+		"Higher impact speed must lower effective normal restitution (e_fast=%.3f, e_slow=%.3f)" % [e_fast, e_slow])
+	_assert_true(fast_out.velocity == fast_out_repeat.velocity and fast_out.spin == fast_out_repeat.spin,
+		"RacketContact.resolve must be strictly deterministic")
+	return true
+
+
+func _test_racket_contact_incoming_spin_and_rubbers() -> bool:
+	var all_round: RubberProfile = RubberProfile.create(RubberProfile.Archetype.ALL_ROUND)
+	var tacky: RubberProfile = RubberProfile.create(RubberProfile.Archetype.TACKY_LOOPER)
+	var speed_rub: RubberProfile = RubberProfile.create(RubberProfile.Archetype.SPEED_SMASHER)
+	var pips: RubberProfile = RubberProfile.create(RubberProfile.Archetype.LONG_PIPS_CHOPPER)
+
+	var flat_strike: RacketStrike = RacketStrike.from_rubber(Vector3(0.0, 0.0, -1.0), Vector3(0.0, 0.0, -10.0), Vector3.ZERO, all_round)
+	var v_in: Vector3 = Vector3(0.0, -0.4, 8.0)
+	var in_backspin: Vector3 = TableSpec.spin_for_travel_direction(-320.0, 0.0, 1.0)
+	var in_topspin: Vector3 = TableSpec.spin_for_travel_direction(320.0, 0.0, 1.0)
+
+	var vs_dead: RacketContact.Outcome = RacketContact.resolve(v_in, Vector3.ZERO, flat_strike)
+	var vs_back: RacketContact.Outcome = RacketContact.resolve(v_in, in_backspin, flat_strike)
+	var vs_top: RacketContact.Outcome = RacketContact.resolve(v_in, in_topspin, flat_strike)
+	_assert_true(vs_back.velocity.y < vs_dead.velocity.y - 2.0,
+		"Incoming backspin into flat face must pull ball downward (back_vy=%.2f, dead_vy=%.2f)" % [vs_back.velocity.y, vs_dead.velocity.y])
+	_assert_true(vs_top.velocity.y > vs_dead.velocity.y + 2.0,
+		"Incoming topspin into flat face must lift ball upward (top_vy=%.2f, dead_vy=%.2f)" % [vs_top.velocity.y, vs_dead.velocity.y])
+
+	var loop_normal: Vector3 = Vector3(0.0, -0.34, -0.94).normalized()
+	var loop_vel: Vector3 = Vector3(0.0, 11.0, -11.0)
+	var tacky_loop: RacketContact.Outcome = RacketContact.resolve(
+		v_in, Vector3.ZERO, RacketStrike.from_rubber(loop_normal, loop_vel, Vector3.ZERO, tacky)
+	)
+	var speed_loop: RacketContact.Outcome = RacketContact.resolve(
+		v_in, Vector3.ZERO, RacketStrike.from_rubber(loop_normal, loop_vel, Vector3.ZERO, speed_rub)
+	)
+	var tacky_top: float = TableSpec.topspin_along_travel(tacky_loop.spin, -1.0)
+	var speed_top: float = TableSpec.topspin_along_travel(speed_loop.spin, -1.0)
+	_assert_true(tacky_top > speed_top * 1.20,
+		"Tacky rubber must impart more topspin than speed rubber (tacky=%.1f, speed=%.1f)" % [tacky_top, speed_top])
+	_assert_true(absf(speed_loop.velocity.z) > absf(tacky_loop.velocity.z) + 0.5,
+		"Speed rubber must rebound faster forward than tacky rubber (speed_vz=%.2f, tacky_vz=%.2f)" % [absf(speed_loop.velocity.z), absf(tacky_loop.velocity.z)])
+
+	var pips_block: RacketContact.Outcome = RacketContact.resolve(
+		Vector3(0.0, -0.4, 10.0),
+		in_topspin,
+		RacketStrike.from_rubber(Vector3(0.0, 0.0, -1.0), Vector3(0.0, 0.0, -1.0), Vector3.ZERO, pips)
+	)
+	var inv_block: RacketContact.Outcome = RacketContact.resolve(
+		Vector3(0.0, -0.4, 10.0),
+		in_topspin,
+		RacketStrike.from_rubber(Vector3(0.0, 0.0, -1.0), Vector3(0.0, 0.0, -1.0), Vector3.ZERO, all_round)
+	)
+	var pips_out_top: float = TableSpec.topspin_along_travel(pips_block.spin, -1.0)
+	var inv_out_top: float = TableSpec.topspin_along_travel(inv_block.spin, -1.0)
+	_assert_true(pips_out_top < -200.0,
+		"Long pips must emergently return heavy incoming topspin as heavy backspin (out_top=%.1f)" % pips_out_top)
+	_assert_true(pips_out_top < inv_out_top - 100.0,
+		"Long pips block must preserve far more reversed backspin than inverted rubber (pips=%.1f, inv=%.1f)" % [pips_out_top, inv_out_top])
+
+	var in_side: Vector3 = TableSpec.spin_for_travel_direction(0.0, 280.0, 1.0)
+	var pips_side: RacketContact.Outcome = RacketContact.resolve(
+		v_in, in_side, RacketStrike.from_rubber(Vector3(0.0, 0.0, -1.0), Vector3(0.0, 0.0, -6.0), Vector3.ZERO, pips)
+	)
+	var inv_side: RacketContact.Outcome = RacketContact.resolve(
+		v_in, in_side, RacketStrike.from_rubber(Vector3(0.0, 0.0, -1.0), Vector3(0.0, 0.0, -6.0), Vector3.ZERO, all_round)
+	)
+	_assert_true(absf(pips_side.velocity.x) < absf(inv_side.velocity.x) * 0.55,
+		"Low-friction long pips must deflect far less laterally from incoming sidespin (pips_vx=%.2f, inv_vx=%.2f)" % [pips_side.velocity.x, inv_side.velocity.x])
 	return true
 
 

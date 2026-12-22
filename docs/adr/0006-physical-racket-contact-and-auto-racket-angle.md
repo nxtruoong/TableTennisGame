@@ -52,3 +52,13 @@ Real swing speeds and spin rates are used. A new persisted `Ball Pace 1-10` slid
 
 - Table normal restitution `e = 0.87` dropping `0.006` per `m/s` impact speed, friction `mu = 0.36`, tangential restitution `e_t = 0.14` (ITTF bounce specification and Cross 2014).
 - Floor restitution `0.65`, friction `0.25`; net cord restitution `0.45`, net mesh damping `0.15`.
+
+### Racket contact and rubbers
+
+- Coordinate convention: `face_normal` is a unit vector in Godot world space pointing outward from the striking rubber surface toward the opponent's half (`face_normal.z < 0` for `PLAYER`, `face_normal.z > 0` for `OPPONENT`). `applied_face_pitch_deg = rad_to_deg(asin(face_normal.y))`: `0 deg` is vertical, negative is closed (tilted down toward table), positive is open (tilted up toward sky).
+- Contact resolution runs in the racket's instantaneous rest frame (`v_rel = v_in - v_racket`) through `BallPhysics.apply_surface_impulse`, then transforms back (`v_out = v_rel_post + v_racket`). Hollow-sphere tangential effective mass `m_eff = (2/5) * m`, stick impulse `J_stick = (1 + e_t) * m_eff * v_slip`, Coulomb slip cap `J_max = mu * J_n`, and `dw = (r x J_t) / I` with `r = -R * face_normal` (Cross 2002, *Am. J. Phys.*; Cross 2005; Cross 2014, *Table Tennis Rubber*; Tiefenbacher and Durey 1994).
+- Rubber profiles:
+  - `ALL_ROUND` (inverted): `e = 0.84` (`-0.0045` per `m/s`), `mu = 1.05`, `e_t = 0.38`.
+  - `TACKY_LOOPER` (tacky inverted): `e = 0.80` (`-0.0050` per `m/s`), `mu = 1.45`, `e_t = 0.56`.
+  - `SPEED_SMASHER` (carbon / fast short-pips feel): `e = 0.90` (`-0.0035` per `m/s`), `mu = 0.60`, `e_t = 0.18`.
+  - `LONG_PIPS_CHOPPER` (low-friction long pips): `e = 0.78` (`-0.0055` per `m/s`), `mu = 0.06`, `e_t = 0.00`. Tall flexible pips buckle into Coulomb slip against incoming spin, keeping most incoming angular momentum intact when travel reverses so spin reversal emerges without a special case.

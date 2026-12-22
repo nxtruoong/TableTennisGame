@@ -10,6 +10,10 @@ enum Archetype {
 
 var archetype: Archetype = Archetype.ALL_ROUND
 var display_name: String = "All-Round Inverted"
+var restitution: float = 0.84
+var restitution_speed_drop: float = 0.0045
+var friction: float = 1.05
+var tangential_restitution: float = 0.38
 var speed_mult: float = 1.0
 var spin_mult: float = 1.0
 var timing_window_mult: float = 1.0
@@ -24,6 +28,10 @@ static func create(kind: Archetype) -> RubberProfile:
 	match kind:
 		Archetype.TACKY_LOOPER:
 			p.display_name = "Tacky Loop-Driver"
+			p.restitution = 0.80
+			p.restitution_speed_drop = 0.0050
+			p.friction = 1.45
+			p.tangential_restitution = 0.56
 			p.speed_mult = 0.96
 			p.spin_mult = 1.24
 			p.timing_window_mult = 0.94
@@ -32,6 +40,10 @@ static func create(kind: Archetype) -> RubberProfile:
 			p.net_clearance_bias = 0.015
 		Archetype.SPEED_SMASHER:
 			p.display_name = "Carbon Speed Smasher"
+			p.restitution = 0.90
+			p.restitution_speed_drop = 0.0035
+			p.friction = 0.60
+			p.tangential_restitution = 0.18
 			p.speed_mult = 1.15
 			p.spin_mult = 0.80
 			p.timing_window_mult = 1.04
@@ -40,6 +52,10 @@ static func create(kind: Archetype) -> RubberProfile:
 			p.net_clearance_bias = -0.008
 		Archetype.LONG_PIPS_CHOPPER:
 			p.display_name = "Long-Pips Chopper"
+			p.restitution = 0.78
+			p.restitution_speed_drop = 0.0055
+			p.friction = 0.06
+			p.tangential_restitution = 0.0
 			p.speed_mult = 0.84
 			p.spin_mult = 0.92
 			p.timing_window_mult = 1.22
