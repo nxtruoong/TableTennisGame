@@ -5,9 +5,9 @@ var face_normal: Vector3 = Vector3(0.0, 0.0, -1.0)
 var racket_velocity: Vector3 = Vector3.ZERO
 var contact_point: Vector3 = Vector3.ZERO
 var restitution: float = 0.84
-var restitution_speed_drop: float = 0.0045
-var friction: float = 1.05
-var tangential_restitution: float = 0.38
+var restitution_speed_drop: float = 0.0080
+var friction: float = 0.62
+var tangential_restitution: float = 0.16
 
 
 static func from_rubber(

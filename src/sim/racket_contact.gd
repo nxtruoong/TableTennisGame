@@ -39,7 +39,7 @@ static func resolve(incoming_velocity: Vector3, incoming_spin: Vector3, strike: 
 		strike.friction,
 		strike.tangential_restitution,
 		strike.restitution_speed_drop,
-		0.62,
+		0.56,
 		0.0,
 		false
 	)

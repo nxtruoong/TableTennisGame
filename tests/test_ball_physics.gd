@@ -18,6 +18,7 @@ func run_all() -> void:
 	_run_case("spin_dependent_drag", _test_spin_dependent_drag)
 	_run_case("racket_contact_restitution_and_swing_speed", _test_racket_contact_restitution_and_swing_speed)
 	_run_case("racket_contact_incoming_spin_and_rubbers", _test_racket_contact_incoming_spin_and_rubbers)
+	_run_case("stroke_profile_kinematics_and_errors", _test_stroke_profile_kinematics_and_errors)
 	_run_case("spin_coupled_bounce_friction", _test_spin_coupled_bounce_friction)
 	_run_case("swept_table_bounce_35ms_and_floor", _test_swept_table_bounce_35ms_and_floor)
 	_run_case("net_mesh_and_net_cord", _test_net_mesh_and_net_cord)
@@ -312,6 +313,67 @@ func _test_racket_contact_incoming_spin_and_rubbers() -> bool:
 	)
 	_assert_true(absf(pips_side.velocity.x) < absf(inv_side.velocity.x) * 0.55,
 		"Low-friction long pips must deflect far less laterally from incoming sidespin (pips_vx=%.2f, inv_vx=%.2f)" % [pips_side.velocity.x, inv_side.velocity.x])
+	return true
+
+
+func _test_stroke_profile_kinematics_and_errors() -> bool:
+	var push_p: StrokeProfile = StrokeProfile.for_kind(StrokeProfile.StrokeKind.PUSH)
+	var chop_p: StrokeProfile = StrokeProfile.for_kind(StrokeProfile.StrokeKind.CHOP)
+	var drive_p: StrokeProfile = StrokeProfile.for_kind(StrokeProfile.StrokeKind.DRIVE)
+	var smash_p: StrokeProfile = StrokeProfile.for_kind(StrokeProfile.StrokeKind.SMASH)
+
+	_assert_true(push_p.min_swing_speed >= 1.8 and push_p.max_swing_speed <= 4.5,
+		"Push swing speed range must match real 2-4 m/s")
+	_assert_true(chop_p.min_swing_speed >= 4.5 and chop_p.max_swing_speed <= 10.5,
+		"Chop swing speed range must match real 5-10 m/s")
+	_assert_true(drive_p.min_swing_speed >= 9.5 and drive_p.max_swing_speed <= 23.0,
+		"Drive swing speed range must match real 10-22 m/s")
+	_assert_true(smash_p.min_swing_speed >= 13.5 and smash_p.max_swing_speed <= 27.0,
+		"Smash swing speed range must match real 14-26 m/s")
+
+	_assert_true(drive_p.nominal_pitch_deg(1.0) < drive_p.nominal_pitch_deg(0.0) - 8.0,
+		"Topspin input must close face pitch (more negative)")
+	_assert_true(chop_p.nominal_pitch_deg(-1.0) > chop_p.nominal_pitch_deg(0.0) + 6.0,
+		"Backspin input must open face pitch (more positive)")
+
+	var late_err: Vector2 = drive_p.compute_timing_face_error_deg(0.24, 0.14)
+	var early_err: Vector2 = drive_p.compute_timing_face_error_deg(-0.24, 0.14)
+	var clean_err: Vector2 = drive_p.compute_timing_face_error_deg(0.10, 0.14)
+	_assert_true(clean_err == Vector2.ZERO, "Timing inside clean window must add zero face error")
+	_assert_true(late_err.y > 3.0 and late_err.x > 2.0,
+		"Late timing must open face pitch (+y) and pull wide (+x), got %s" % str(late_err))
+	_assert_true(early_err.y < -3.0 and early_err.x < -2.0,
+		"Early timing must close face pitch (-y) and pull across (-x), got %s" % str(early_err))
+
+	var req: ShotRequest = ShotRequest.new()
+	req.striker = TableSpec.CourtSide.PLAYER
+	req.contact_position = Vector3(0.20, 0.96, 1.15)
+	req.target_xz = Vector2(-0.40, -1.05)
+	req.mode = TableSpec.ShotMode.DRIVE
+	req.topspin_input = 0.80
+	req.stroke_speed = 0.65
+	req.balance = 0.25
+
+	var noise_a: Vector2 = StrokeProfile.compute_balance_face_noise_deg(req)
+	var noise_b: Vector2 = StrokeProfile.compute_balance_face_noise_deg(req)
+	_assert_true(noise_a == noise_b and noise_a.y > 5.0 and absf(noise_a.x) > 4.0,
+		"Low balance must produce deterministic upward and lateral face noise, got %s" % str(noise_a))
+
+	req.balance = 1.0
+	var base_strike: RacketStrike = drive_p.build_strike(req, drive_p.nominal_pitch_deg(req.topspin_input))
+	req.in_sweet_spot = true
+	var sweet_strike: RacketStrike = drive_p.build_strike(req, drive_p.nominal_pitch_deg(req.topspin_input))
+	_assert_true(sweet_strike.restitution > base_strike.restitution + 0.03,
+		"Sweet spot must raise effective restitution e")
+	_assert_true(base_strike.face_normal.z < -0.5 and base_strike.face_normal.x < -0.1,
+		"Face normal must point outward toward opponent and aim target x (-0.40), got %s" % str(base_strike.face_normal))
+
+	req.ball_speed_mult = 0.60
+	var slow_mult_strike: RacketStrike = drive_p.build_strike(req, drive_p.nominal_pitch_deg(req.topspin_input))
+	req.ball_speed_mult = 1.25
+	var fast_mult_strike: RacketStrike = drive_p.build_strike(req, drive_p.nominal_pitch_deg(req.topspin_input))
+	_assert_true(fast_mult_strike.racket_velocity.length() > slow_mult_strike.racket_velocity.length() * 1.9,
+		"ball_speed_mult must scale racket swing speed directly")
 	return true
 
 
