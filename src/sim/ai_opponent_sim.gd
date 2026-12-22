@@ -148,6 +148,7 @@ static func build_serve_request(ai_state: PlayerFootworkState, point_index: int,
 	req.contact_position = Vector3(clampf(ai_state.position_xz.x + 0.14 * side_sign, -0.65, 0.65), TableSpec.TABLE_HEIGHT + 0.24, 1.48 * side_sign)
 	req.in_sweet_spot = true
 	req.balance = 1.0
+	req.auto_racket_angle = true
 	var variant: int = posmod(point_index, 3)
 	match variant:
 		0:
@@ -194,6 +195,7 @@ static func _build_return_request(
 	req.balance = reach.effective_balance
 	req.in_sweet_spot = reach.in_sweet_spot
 	req.rubber = ai_rubber
+	req.auto_racket_angle = true
 
 	var aim_x: float = 0.44 if (rally_hits % 2 == 0) else -0.44
 	var aim_z: float = out_dir_z * (0.96 if (rally_hits % 3 != 0) else 0.72)
@@ -247,5 +249,11 @@ static func _build_return_request(
 		req.stroke_speed = lerpf(0.54, 0.86, difficulty)
 		req.stroke_distance = 0.78
 
-	req.timing_error = (1.0 - clampf(difficulty, 0.2, 1.0)) * (0.06 if (rally_hits % 2 == 0) else -0.06)
+	var clamped_diff: float = clampf(difficulty, 0.2, 1.0)
+	var err_scale: float = (1.0 - clamped_diff) / 0.8
+	var timing_sign: float = 1.0 if (rally_hits % 2 == 0) else -1.0
+	var yaw_sign: float = 1.0 if (rally_hits % 3 == 0) else -1.0
+	var pitch_sign: float = 1.0 if (rally_hits % 4 < 2) else -1.0
+	req.timing_error = err_scale * 0.14 * timing_sign
+	req.face_angle_error_deg = Vector2(yaw_sign * err_scale * 5.2, pitch_sign * err_scale * 2.4)
 	return req

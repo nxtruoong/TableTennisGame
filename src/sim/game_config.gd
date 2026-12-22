@@ -16,6 +16,13 @@ const DEFAULT_SPEED_LEVEL: int = 6
 const MIN_TIME_SCALE: float = 0.28
 const MAX_TIME_SCALE: float = 1.00
 
+const MIN_BALL_PACE_LEVEL: int = 1
+const MAX_BALL_PACE_LEVEL: int = 10
+const DEFAULT_BALL_PACE_LEVEL: int = 5
+const MIN_BALL_PACE_SCALE: float = 0.40
+const MAX_BALL_PACE_SCALE: float = 1.00
+const DEFAULT_AUTO_RACKET_ANGLE: bool = true
+
 const MIN_MOVE_SPEED_LEVEL: int = 1
 const MAX_MOVE_SPEED_LEVEL: int = 10
 const DEFAULT_MOVE_SPEED_LEVEL: int = 6
@@ -49,6 +56,8 @@ const DEFAULT_FLAT_SMASH_SPEED_LEVEL: int = 5
 const DEFAULT_SERVE_SPEED_LEVEL: int = 6
 
 var speed_level: int = DEFAULT_SPEED_LEVEL
+var ball_pace_level: int = DEFAULT_BALL_PACE_LEVEL
+var auto_racket_angle: bool = DEFAULT_AUTO_RACKET_ANGLE
 var move_speed_level: int = DEFAULT_MOVE_SPEED_LEVEL
 var swipe_sensitivity_level: int = DEFAULT_SWIPE_SENSITIVITY_LEVEL
 var timing_strictness_level: int = DEFAULT_TIMING_STRICTNESS_LEVEL
@@ -65,6 +74,12 @@ static func time_scale_for_level(level: int) -> float:
 	var clamped: int = clampi(level, MIN_SPEED_LEVEL, MAX_SPEED_LEVEL)
 	var t: float = float(clamped - MIN_SPEED_LEVEL) / float(MAX_SPEED_LEVEL - MIN_SPEED_LEVEL)
 	return lerpf(MIN_TIME_SCALE, MAX_TIME_SCALE, t)
+
+
+static func ball_pace_scale_for_level(level: int) -> float:
+	var clamped: int = clampi(level, MIN_BALL_PACE_LEVEL, MAX_BALL_PACE_LEVEL)
+	var t: float = float(clamped - MIN_BALL_PACE_LEVEL) / float(MAX_BALL_PACE_LEVEL - MIN_BALL_PACE_LEVEL)
+	return lerpf(MIN_BALL_PACE_SCALE, MAX_BALL_PACE_SCALE, t)
 
 
 static func move_speed_scale_for_level(level: int) -> float:
@@ -99,6 +114,8 @@ static func shot_speed_scale_for_level(level: int) -> float:
 
 func reset_defaults() -> void:
 	speed_level = DEFAULT_SPEED_LEVEL
+	ball_pace_level = DEFAULT_BALL_PACE_LEVEL
+	auto_racket_angle = DEFAULT_AUTO_RACKET_ANGLE
 	move_speed_level = DEFAULT_MOVE_SPEED_LEVEL
 	swipe_sensitivity_level = DEFAULT_SWIPE_SENSITIVITY_LEVEL
 	timing_strictness_level = DEFAULT_TIMING_STRICTNESS_LEVEL
@@ -121,6 +138,24 @@ func adjust_speed_level(delta: int) -> int:
 
 func time_scale() -> float:
 	return time_scale_for_level(speed_level)
+
+
+func set_ball_pace_level(level: int) -> int:
+	ball_pace_level = clampi(level, MIN_BALL_PACE_LEVEL, MAX_BALL_PACE_LEVEL)
+	return ball_pace_level
+
+
+func adjust_ball_pace_level(delta: int) -> int:
+	return set_ball_pace_level(ball_pace_level + delta)
+
+
+func ball_pace_scale() -> float:
+	return ball_pace_scale_for_level(ball_pace_level)
+
+
+func set_auto_racket_angle(enabled: bool) -> bool:
+	auto_racket_angle = enabled
+	return auto_racket_angle
 
 
 func set_move_speed_level(level: int) -> int:

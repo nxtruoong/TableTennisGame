@@ -409,6 +409,23 @@ func _test_ai_archetypes_and_targeting() -> bool:
 	var targeted_x: float = (chop_dec["shot_request"] as ShotRequest).target_xz.x
 	_assert_true(targeted_x < -0.35,
 		"AI facing player camped wide right (+0.65) must attack open left corner (target_x=%.2f)" % targeted_x)
+
+	var easy_dec: Dictionary = AiOpponentSim.decide(ai, ball, 4, 0.25, player_wide_right, smasher_rub)
+	var pro_dec: Dictionary = AiOpponentSim.decide(ai, ball, 4, 1.0, player_wide_right, smasher_rub)
+	var easy_req: ShotRequest = easy_dec["shot_request"] as ShotRequest
+	var pro_req: ShotRequest = pro_dec["shot_request"] as ShotRequest
+	_assert_true(easy_req.auto_racket_angle and pro_req.auto_racket_angle,
+		"AI must always keep auto_racket_angle enabled at every difficulty")
+	_assert_true(pro_req.face_angle_error_deg.length() < 1e-4 and absf(pro_req.timing_error) < 1e-4,
+		"Max difficulty AI must have zero face-angle and timing error")
+	_assert_true(easy_req.face_angle_error_deg.length() > (smash_dec["shot_request"] as ShotRequest).face_angle_error_deg.length() + 1.5,
+		"Lower AI difficulty must produce larger face-angle error (easy=%.2f, hard=%.2f)" % [
+			easy_req.face_angle_error_deg.length(), (smash_dec["shot_request"] as ShotRequest).face_angle_error_deg.length()
+		])
+	_assert_true(absf(easy_req.timing_error) > absf((smash_dec["shot_request"] as ShotRequest).timing_error) + 0.04,
+		"Lower AI difficulty must produce larger timing error (easy=%.3f, hard=%.3f)" % [
+			absf(easy_req.timing_error), absf((smash_dec["shot_request"] as ShotRequest).timing_error)
+		])
 	return true
 
 

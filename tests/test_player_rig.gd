@@ -403,7 +403,17 @@ func _test_game_config_speed_levels() -> bool:
 	_assert_true(cfg.topspin_speed_level == 4 and absf(cfg.shot_speed_scale(GameConfig.ShotSpeedCategory.TOPSPIN) - 0.76) < 0.005,
 		"Default topspin speed must be calmer at level 4 (0.76x), got lvl=%d (%.3f)" % [cfg.topspin_speed_level, cfg.shot_speed_scale(GameConfig.ShotSpeedCategory.TOPSPIN)])
 
+	_assert_true(cfg.auto_racket_angle == GameConfig.DEFAULT_AUTO_RACKET_ANGLE and cfg.auto_racket_angle,
+		"auto_racket_angle must default to true")
+	_assert_true(cfg.ball_pace_level == GameConfig.DEFAULT_BALL_PACE_LEVEL and absf(cfg.ball_pace_scale() - 0.667) < 0.01,
+		"Default ball_pace_level 5 must map to ~0.667x, got lvl=%d (%.3f)" % [cfg.ball_pace_level, cfg.ball_pace_scale()])
+	_assert_true(is_equal_approx(GameConfig.ball_pace_scale_for_level(1), GameConfig.MIN_BALL_PACE_SCALE),
+		"Ball pace level 1 must map to MIN_BALL_PACE_SCALE")
+	_assert_true(is_equal_approx(GameConfig.ball_pace_scale_for_level(10), GameConfig.MAX_BALL_PACE_SCALE),
+		"Ball pace level 10 must map to MAX_BALL_PACE_SCALE")
+
 	var prev_spd: float = 0.0
+	var prev_pace: float = 0.0
 	var prev_move: float = 0.0
 	var prev_sens: float = 0.0
 	var prev_shot: float = 0.0
@@ -411,18 +421,21 @@ func _test_game_config_speed_levels() -> bool:
 	var prev_rise: float = 9.0
 	for lvl: int in range(1, 11):
 		var sc: float = GameConfig.time_scale_for_level(lvl)
+		var bp: float = GameConfig.ball_pace_scale_for_level(lvl)
 		var mv: float = GameConfig.move_speed_scale_for_level(lvl)
 		var sens: float = GameConfig.swipe_sensitivity_scale_for_level(lvl)
 		var sh: float = GameConfig.shot_speed_scale_for_level(lvl)
 		var win: float = GameConfig.timing_window_scale_for_level(lvl)
 		var rise: float = GameConfig.early_rise_timing_mult_for_level(lvl)
 		_assert_true(sc > prev_spd, "Game speed scale must increase monotonically at level %d" % lvl)
+		_assert_true(bp > prev_pace, "Ball pace scale must increase monotonically at level %d" % lvl)
 		_assert_true(mv > prev_move, "Move speed scale must increase monotonically at level %d" % lvl)
 		_assert_true(sens > prev_sens, "Swipe sensitivity scale must increase monotonically at level %d" % lvl)
 		_assert_true(sh > prev_shot, "Shot ball speed scale must increase monotonically at level %d" % lvl)
 		_assert_true(win < prev_win, "Timing window scale must tighten monotonically at level %d" % lvl)
 		_assert_true(rise < prev_rise, "Early rise timing mult must tighten monotonically at level %d" % lvl)
 		prev_spd = sc
+		prev_pace = bp
 		prev_move = mv
 		prev_sens = sens
 		prev_shot = sh
@@ -435,6 +448,11 @@ func _test_game_config_speed_levels() -> bool:
 	_assert_true(cfg.set_speed_level(-5) == 1 and cfg.set_speed_level(42) == 10,
 		"set_speed_level must clamp strictly to 1..10")
 	_assert_true(cfg.adjust_speed_level(-3) == 7, "adjust_speed_level(-3) from 10 must yield 7")
+	_assert_true(cfg.set_ball_pace_level(-3) == 1 and cfg.set_ball_pace_level(55) == 10,
+		"set_ball_pace_level must clamp strictly to 1..10")
+	_assert_true(cfg.adjust_ball_pace_level(-4) == 6, "adjust_ball_pace_level(-4) from 10 must yield 6")
+	_assert_true(not cfg.set_auto_racket_angle(false) and not cfg.auto_racket_angle,
+		"set_auto_racket_angle(false) must disable auto racket angle")
 	_assert_true(cfg.set_move_speed_level(-2) == 1 and cfg.set_move_speed_level(99) == 10,
 		"set_move_speed_level must clamp strictly to 1..10")
 	_assert_true(cfg.adjust_move_speed_level(-4) == 6, "adjust_move_speed_level(-4) from 10 must yield 6")
@@ -482,10 +500,12 @@ func _test_game_config_speed_levels() -> bool:
 
 	cfg.reset_defaults()
 	_assert_true(cfg.speed_level == GameConfig.DEFAULT_SPEED_LEVEL
+		and cfg.ball_pace_level == GameConfig.DEFAULT_BALL_PACE_LEVEL
+		and cfg.auto_racket_angle == GameConfig.DEFAULT_AUTO_RACKET_ANGLE
 		and cfg.move_speed_level == GameConfig.DEFAULT_MOVE_SPEED_LEVEL
 		and cfg.topspin_speed_level == GameConfig.DEFAULT_TOPSPIN_SPEED_LEVEL
 		and cfg.serve_speed_level == GameConfig.DEFAULT_SERVE_SPEED_LEVEL,
-		"reset_defaults must restore all 10 config levels cleanly")
+		"reset_defaults must restore all config levels and auto_racket_angle cleanly")
 	return true
 
 

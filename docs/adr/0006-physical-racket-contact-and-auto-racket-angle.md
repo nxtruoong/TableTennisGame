@@ -74,3 +74,8 @@ Real swing speeds and spin rates are used. A new persisted `Ball Pace 1-10` slid
 - Sweet spot adds `+0.045` to effective normal restitution `e`, `+0.05` to `e_t`, and `1.45x` to timing windows.
 - `ball_speed_mult` scales racket head speed directly; overswing (`stroke_speed > 1.0`) scales above `max_swing_speed`.
 - Auto Racket Angle searches face pitch only via 37-sample coarse scan and 10-iteration golden-section refinement using `BallPhysics.simulate_until_first_bounce`, prioritizing opponent-table landings that clear the net by `profile.min_net_clearance`.
+
+### Ball Pace scale
+
+- `GameConfig.ball_pace_level` (`1..10`, default `5`) maps linearly to `ball_pace_scale()` in `[0.40, 1.00]`.
+- Default level `5` yields `0.667x` ball-only simulation clock speed. Physical rally topspin drives launch at `14 - 19 m/s` versus `9 - 11 m/s` in the prior ballistic solver (~`1.5x` faster), so `0.667x` reproduces the prior playable rally tempo while keeping player footwork speed untouched. Level `10` runs full `1.00x` real-time physics and level `1` runs `0.40x` slow-motion learning pace.
