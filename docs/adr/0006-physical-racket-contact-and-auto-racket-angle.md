@@ -69,8 +69,8 @@ Real swing speeds and spin rates are used. A new persisted `Ball Pace 1-10` slid
   - `PUSH`: `2.0 - 4.4 m/s` (scaled `0.76x - 1.16x` by `stroke_distance` for short vs long push), swing direction `-38 deg` forward-downward, nominal face pitch `+24 deg` (`+34 deg` at full backspin).
   - `CHOP`: `5.0 - 10.0 m/s`, swing direction `-60 deg` steep downward slice to cushion incoming pace and add backspin, nominal face pitch `+14 deg` (`+22 deg` at full backspin).
   - `DRIVE` (loop): `10.0 - 22.0 m/s`, swing direction `+46 deg` forward-upward brush, nominal face pitch `-11.5 deg` (`-23 deg` at full topspin).
-  - `FLAT_HIT`: `8.0 - 16.0 m/s` (mid-height counter/drive bounded by gravity without heavy topspin), swing direction `+18 deg`, nominal face pitch `-4 deg`.
-  - `SMASH` (`FLAT_HIT` above `TABLE_HEIGHT + 0.35 m`): `14.0 - 26.0 m/s`, swing direction `-12 deg` forward-downward, nominal face pitch `-13 deg`.
+  - `FLAT_HIT`: `4.5 - 10.5 m/s` (mid-height block/flat counter bounded by gravity without heavy topspin), swing direction `+18 deg`, nominal face pitch `-4 deg`.
+  - `SMASH` (`FLAT_HIT` above `TABLE_HEIGHT + 0.35 m`): `14.0 - 24.0 m/s` (up to `~29 m/s` on overswing), swing direction `-12 deg` forward-downward, nominal face pitch `-13 deg`.
 - Sweet spot adds `+0.045` to effective normal restitution `e`, `+0.05` to `e_t`, and `1.45x` to timing windows.
 - `ball_speed_mult` scales racket head speed directly; overswing (`stroke_speed > 1.0`) scales above `max_swing_speed`.
 - Auto Racket Angle searches face pitch only via 37-sample coarse scan and 10-iteration golden-section refinement using `BallPhysics.simulate_until_first_bounce`, prioritizing opponent-table landings that clear the net by `profile.min_net_clearance`.

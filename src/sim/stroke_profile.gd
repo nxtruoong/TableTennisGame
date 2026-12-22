@@ -84,7 +84,7 @@ static func for_kind(stroke_kind: StrokeKind) -> StrokeProfile:
 			p.ideal_phase = ShotResult.ContactPhase.AT_APEX
 			p.min_net_clearance = 0.042
 			p.pitch_search_min_deg = 4.0
-			p.pitch_search_max_deg = 48.0
+			p.pitch_search_max_deg = 50.0
 			p.timing_pitch_gain_deg = 42.0
 			p.timing_yaw_gain_deg = 32.0
 			p.sidespin_brush_ratio = 0.30
@@ -95,8 +95,8 @@ static func for_kind(stroke_kind: StrokeKind) -> StrokeProfile:
 			var f_dir: Vector2 = Vector2(0.951, 0.309).normalized()
 			p.swing_forward = f_dir.x
 			p.swing_up = f_dir.y
-			p.min_swing_speed = 8.0
-			p.max_swing_speed = 16.0
+			p.min_swing_speed = 4.5
+			p.max_swing_speed = 10.5
 			p.ideal_contact_height = TableSpec.TABLE_HEIGHT + 0.24
 			p.ideal_phase = ShotResult.ContactPhase.AT_APEX
 			p.min_net_clearance = 0.030
@@ -113,7 +113,7 @@ static func for_kind(stroke_kind: StrokeKind) -> StrokeProfile:
 			p.swing_forward = s_dir.x
 			p.swing_up = s_dir.y
 			p.min_swing_speed = 14.0
-			p.max_swing_speed = 26.0
+			p.max_swing_speed = 24.0
 			p.ideal_contact_height = TableSpec.TABLE_HEIGHT + 0.42
 			p.ideal_phase = ShotResult.ContactPhase.AT_APEX
 			p.min_net_clearance = 0.025
