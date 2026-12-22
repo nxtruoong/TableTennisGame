@@ -1,0 +1,54 @@
+---
+status: accepted
+---
+
+# Resolve racket contact as a physical impulse with an optional Auto Racket Angle assist
+
+We supersede the target-seeking half of ADR-0001. A stroke no longer picks a canned speed and spin per mode and then re-aims the launch velocity until the ball lands on the target. Contact is now a physical impulse between the ball and a moving, oriented racket face. The face normal, the racket velocity, and the rubber decide the launch velocity and spin. Contact height and timing pick where on a per-stroke swing arc the racket meets the ball, so the same input at a different height or moment gives a different shot. Deterministic aerodynamic flight from ADR-0001 stays, and gains a spin-parameter lift model and speed-dependent spin decay.
+
+## Data shape
+
+- `StrokeProfile` (one table entry per stroke: Drive/Loop, Chop, Push, Flat/Smash, Serve): nominal face pitch, swing direction (forward and vertical components), racket head speed range, ideal contact height and phase, timing-to-face-error gains.
+- `RacketStrike` (value): `face_normal`, `racket_velocity`, `contact_point`, rubber contact params. One pure function `RacketContact.resolve(ball, strike) -> (velocity, spin)` takes the ball into the racket frame, applies the normal restitution and tangential friction impulse (the table-bounce impulse math with rubber parameters), and returns to the world frame.
+- `RubberProfile` gains physical contact params (normal restitution, friction, tangential restitution). Long pips get low friction, so spin reversal becomes emergent.
+- `ShotResult` exposes `face_normal`, `racket_velocity`, `contact_point`, and `applied_face_pitch_deg` so the scene can draw the contact it simulated.
+
+## Auto Racket Angle (config toggle, default ON)
+
+- **ON:** solve only face pitch, a 1D search per shot, so the ball clears the net and lands at the aim depth. Swing speed and timing still apply, so an overswing that cannot land at any pitch still goes long, and timing error still adds face error.
+- **OFF:** face pitch is the stroke's nominal angle plus the spin chord offset. Contact height and timing alone decide whether the ball clears the net.
+- Face yaw always follows the mouse aim in both modes.
+- The AI always plays with the assist ON. Difficulty adds face-angle and timing noise.
+
+## Pace
+
+Real swing speeds and spin rates are used. A new persisted `Ball Pace 1-10` slider slows only the ball's simulation clock, so players keep normal movement speed while learning fast rallies. `Game Speed` still slows everything.
+
+## Considered Options
+
+- **Keep the target-seeking solver, add visual racket only:** rejected because timing and height would stay cosmetic, which is the reported problem.
+- **Engine rigid-body paddle collision:** rejected for the ADR-0001 reasons (tunnelling, jitter, unforgiving 2D-mouse control).
+- **Analytic impulse on a solved racket state at commit time (chosen):** deterministic, headless-testable, and timing, height, angle, and incoming spin all change the outcome through one physical rule.
+
+## Consequences
+
+- Spin-mismatch deflection, pace borrowing, and spin reversal stop being hand-tuned additive terms and come out of the contact impulse. The `SPIN_MISMATCH` quality label stays for callouts.
+- Tests assert physical behaviour (a closed face on a low falling ball hits the net with the assist OFF, incoming backspin pulls a flat contact down, a tacky rubber produces more spin than a speed rubber) instead of tuned constants.
+- The rig syncs the stroke's contact frame to the strike moment, reaches the racket hand toward the contact point, and orients the racket face to the simulated `face_normal`.
+
+## Physical constants
+
+### Ball and aerodynamic flight
+
+- Ball geometry and mass (ITTF 40+ plastic ball): radius `R = 0.020 m`, cross-sectional area `A = pi * R^2 = 1.257e-3 m^2`, mass `m = 0.0027 kg`, hollow-sphere moment of inertia `I = (2/3) * m * R^2 = 7.20e-7 kg*m^2`.
+- Standard sea-level air density: `rho = 1.225 kg/m^3` (ISA, 15 C), gravity `g = 9.81 m/s^2`.
+- Spin parameter: `SP = R * |w| / |v|` (transverse spin parameter `SP_perp = R * |w x v| / |v|^2` for lift so rifle/corkscrew spin along `v` produces zero lift).
+- Drag coefficient: `C_D(SP) = 0.46 + 0.10 * SP / (SP + 0.50)`, ranging from `0.46` at zero spin to `0.51` at `SP = 0.5` and saturating near `0.56` at high spin. Consistent with smooth subcritical sphere and 40 mm table tennis wind-tunnel measurements (Nakashima et al. 2010, *Sports Engineering*; Zhang et al. 2012; Goff 2013, *Eur. J. Phys.*).
+- Magnus lift force: `F_L = 0.5 * rho * A * C_L(SP_perp) * |v|^2` along `(w x v) / |w x v|`, with saturating `C_L(SP) = min(1 / (2 + 1 / SP), 0.45) = min(SP / (1 + 2 * SP), 0.45)`. Based on the standard sports-sphere saturation relation (Stepanek 1988; Sawicki, Hubbard, and Stronge 2003; Cross 2011, *Physics of Baseball & Softball*).
+- Aerodynamic spin decay torque: `dw/dt = -(0.5 * rho * A * R^2 * C_M / I) * (|v| + 0.40 * R * |w|) * w` with `C_M = 0.08`, scaling linearly with airspeed plus a quadratic still-air rotational shear term (`~0.23/s` at `5 m/s`, `~0.42/s` at `10 m/s`, `~0.77/s` at `20 m/s`; Cross 2011; Goff 2013).
+- Fixed-timestep 4th-order Runge-Kutta integrator at `dt = 1/240 s` (`FIXED_DT`), deterministic and side-effect free.
+
+### Table, net, and floor bounce
+
+- Table normal restitution `e = 0.87` dropping `0.006` per `m/s` impact speed, friction `mu = 0.36`, tangential restitution `e_t = 0.14` (ITTF bounce specification and Cross 2014).
+- Floor restitution `0.65`, friction `0.25`; net cord restitution `0.45`, net mesh damping `0.15`.

@@ -17,9 +17,12 @@ const BALL_MASS: float = 0.0027
 
 const GRAVITY: float = 9.81
 const AIR_DENSITY: float = 1.225
-const DRAG_COEFF: float = 0.47
-const MAGNUS_COEFF: float = 0.000016
-const SPIN_DECAY_RATE: float = 0.35
+const DRAG_COEFF_BASE: float = 0.46
+const DRAG_COEFF_SPIN_GAIN: float = 0.10
+const DRAG_COEFF_SPIN_HALF_SP: float = 0.50
+const LIFT_COEFF_MAX: float = 0.45
+const SPIN_TORQUE_COEFF: float = 0.08
+const SPIN_SELF_SPEED_FACTOR: float = 0.40
 
 const TABLE_RESTITUTION: float = 0.87
 const TABLE_RESTITUTION_SPEED_DROP: float = 0.006

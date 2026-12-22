@@ -7,10 +7,6 @@ const _BASE_SWEET_TIMING_WINDOW: float = 0.08
 const _SWEET_SPOT_WINDOW_MULT: float = 1.45
 const _SOLVER_MAX_ITERS: int = 16
 const _SOLVER_CONVERGENCE_M: float = 0.012
-const _MAGNUS_FACTOR: float = TableSpec.MAGNUS_COEFF / TableSpec.BALL_MASS
-const _DRAG_FACTOR: float = (
-	0.5 * TableSpec.AIR_DENSITY * TableSpec.DRAG_COEFF * PI * TableSpec.BALL_RADIUS * TableSpec.BALL_RADIUS
-) / TableSpec.BALL_MASS
 
 
 static func solve(request: ShotRequest) -> ShotResult:
@@ -452,9 +448,12 @@ static func _solve_clean_ballistic(
 	var flight_t: float = clampf(dist_xz / maxf(desired_speed * 0.80, 1.4), 0.09, 1.25)
 	var table_y: float = TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS
 
-	var drag_boost: float = 1.0 + 0.5 * _DRAG_FACTOR * dist_xz
-	var v_horiz_est: Vector3 = Vector3((delta_xz.x / flight_t) * drag_boost, 0.0, (delta_xz.y / flight_t) * drag_boost)
-	var magnus_y: float = (_MAGNUS_FACTOR * launch_spin.cross(v_horiz_est)).y
+	var v_horiz_raw: Vector3 = Vector3(delta_xz.x / flight_t, 0.0, delta_xz.y / flight_t)
+	var aero_raw: Vector3 = BallPhysics.aerodynamic_acceleration(v_horiz_raw, launch_spin)
+	var drag_along: float = absf(Vector2(aero_raw.x, aero_raw.z).dot(delta_xz / dist_xz))
+	var drag_boost: float = 1.0 + 0.5 * (drag_along * flight_t) / maxf(v_horiz_raw.length(), 1.0)
+	var v_horiz_est: Vector3 = v_horiz_raw * drag_boost
+	var magnus_y: float = BallPhysics.aerodynamic_acceleration(v_horiz_est, launch_spin).y
 	var g_eff: float = maxf(1.5, TableSpec.GRAVITY - magnus_y)
 
 	var vel: Vector3 = Vector3(

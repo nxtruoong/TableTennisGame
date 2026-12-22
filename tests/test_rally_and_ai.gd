@@ -136,11 +136,11 @@ func _test_wide_sidespin_shot_forces_ai_dive_or_off_balance() -> bool:
 	var req: ShotRequest = ShotRequest.new()
 	req.striker = TableSpec.CourtSide.PLAYER
 	req.contact_position = Vector3(0.0, 0.96, 1.15)
-	req.target_xz = Vector2(0.68, -0.82)
+	req.target_xz = Vector2(0.70, -1.16)
 	req.mode = TableSpec.ShotMode.DRIVE
-	req.topspin_input = 0.55
+	req.topspin_input = 0.65
 	req.sidespin_input = 1.0
-	req.stroke_speed = 0.85
+	req.stroke_speed = 0.90
 	req.in_sweet_spot = true
 	var res: ShotResult = ShotSolver.solve(req)
 

@@ -2,9 +2,11 @@ class_name BallPhysics
 extends RefCounted
 
 const _BALL_AREA: float = PI * TableSpec.BALL_RADIUS * TableSpec.BALL_RADIUS
-const _DRAG_FACTOR: float = (0.5 * TableSpec.AIR_DENSITY * TableSpec.DRAG_COEFF * _BALL_AREA) / TableSpec.BALL_MASS
-const _MAGNUS_FACTOR: float = TableSpec.MAGNUS_COEFF / TableSpec.BALL_MASS
+const _AERO_BASE_FACTOR: float = (0.5 * TableSpec.AIR_DENSITY * _BALL_AREA) / TableSpec.BALL_MASS
 const _BALL_INERTIA: float = (2.0 / 3.0) * TableSpec.BALL_MASS * TableSpec.BALL_RADIUS * TableSpec.BALL_RADIUS
+const _SPIN_TORQUE_FACTOR: float = (
+	0.5 * TableSpec.AIR_DENSITY * _BALL_AREA * TableSpec.BALL_RADIUS * TableSpec.BALL_RADIUS * TableSpec.SPIN_TORQUE_COEFF
+) / _BALL_INERTIA
 const _HOLLOW_SPHERE_TANGENTIAL_MASS: float = (
 	TableSpec.BALL_MASS / (1.0 + (TableSpec.BALL_MASS * TableSpec.BALL_RADIUS * TableSpec.BALL_RADIUS) / _BALL_INERTIA)
 )
@@ -18,7 +20,6 @@ const _FLOOR_FRICTION: float = 0.25
 const _FLOOR_REST_HEIGHT_EPS: float = 0.0005
 const _FLOOR_REST_VERTICAL_SPEED_EPS: float = 0.05
 const _FLOOR_ROLL_DAMP_RATE: float = 2.5
-const _SPIN_DRAG_COUPLING: float = 0.08
 const _SPIN_VERTICAL_BOUNCE_SHIFT: float = 0.045
 const _SLIP_FRICTION_GAIN: float = 0.38
 const _SLIP_FRICTION_REF_SPEED: float = 15.0
@@ -475,37 +476,70 @@ static func simulate_serve_trajectory(
 	}
 
 
-static func _acceleration(vel: Vector3, spin: Vector3) -> Vector3:
+static func drag_coeff_for_spin_param(sp: float) -> float:
+	var clamped_sp: float = maxf(sp, 0.0)
+	return TableSpec.DRAG_COEFF_BASE + TableSpec.DRAG_COEFF_SPIN_GAIN * (
+		clamped_sp / (clamped_sp + TableSpec.DRAG_COEFF_SPIN_HALF_SP)
+	)
+
+
+static func lift_coeff_for_spin_param(sp: float) -> float:
+	if sp <= 1e-6:
+		return 0.0
+	return minf(sp / (1.0 + 2.0 * sp), TableSpec.LIFT_COEFF_MAX)
+
+
+static func aerodynamic_acceleration(vel: Vector3, spin: Vector3) -> Vector3:
 	var speed: float = vel.length()
-	var spin_ratio: float = clampf((spin.length() * TableSpec.BALL_RADIUS) / maxf(speed, 1.5), 0.0, 2.0)
-	var drag: Vector3 = -_DRAG_FACTOR * (1.0 + _SPIN_DRAG_COUPLING * spin_ratio) * speed * vel
-	var magnus: Vector3 = _MAGNUS_FACTOR * spin.cross(vel)
-	return Vector3(0.0, -TableSpec.GRAVITY, 0.0) + drag + magnus
+	if speed <= 1e-6:
+		return Vector3.ZERO
+	var sp_total: float = (TableSpec.BALL_RADIUS * spin.length()) / speed
+	var c_d: float = drag_coeff_for_spin_param(sp_total)
+	var drag: Vector3 = -_AERO_BASE_FACTOR * c_d * speed * vel
+
+	var magnus: Vector3 = Vector3.ZERO
+	var cross_wv: Vector3 = spin.cross(vel)
+	var cross_len: float = cross_wv.length()
+	if cross_len > 1e-9:
+		var sp_perp: float = (TableSpec.BALL_RADIUS * cross_len) / (speed * speed)
+		var c_l: float = lift_coeff_for_spin_param(sp_perp)
+		var lift_dir: Vector3 = cross_wv / cross_len
+		magnus = (_AERO_BASE_FACTOR * c_l * speed * speed) * lift_dir
+	return drag + magnus
+
+
+static func _acceleration(vel: Vector3, spin: Vector3) -> Vector3:
+	return Vector3(0.0, -TableSpec.GRAVITY, 0.0) + aerodynamic_acceleration(vel, spin)
+
+
+static func _spin_acceleration(vel: Vector3, spin: Vector3) -> Vector3:
+	var eff_speed: float = vel.length() + TableSpec.SPIN_SELF_SPEED_FACTOR * TableSpec.BALL_RADIUS * spin.length()
+	return -_SPIN_TORQUE_FACTOR * eff_speed * spin
 
 
 static func _integrate_rk4(p: Vector3, v: Vector3, w: Vector3, h: float) -> Array[Vector3]:
 	var half_h: float = 0.5 * h
 	var k1_p: Vector3 = v
 	var k1_v: Vector3 = _acceleration(v, w)
-	var k1_w: Vector3 = -TableSpec.SPIN_DECAY_RATE * w
+	var k1_w: Vector3 = _spin_acceleration(v, w)
 
 	var v2: Vector3 = v + half_h * k1_v
 	var w2: Vector3 = w + half_h * k1_w
 	var k2_p: Vector3 = v2
 	var k2_v: Vector3 = _acceleration(v2, w2)
-	var k2_w: Vector3 = -TableSpec.SPIN_DECAY_RATE * w2
+	var k2_w: Vector3 = _spin_acceleration(v2, w2)
 
 	var v3: Vector3 = v + half_h * k2_v
 	var w3: Vector3 = w + half_h * k2_w
 	var k3_p: Vector3 = v3
 	var k3_v: Vector3 = _acceleration(v3, w3)
-	var k3_w: Vector3 = -TableSpec.SPIN_DECAY_RATE * w3
+	var k3_w: Vector3 = _spin_acceleration(v3, w3)
 
 	var v4: Vector3 = v + h * k3_v
 	var w4: Vector3 = w + h * k3_w
 	var k4_p: Vector3 = v4
 	var k4_v: Vector3 = _acceleration(v4, w4)
-	var k4_w: Vector3 = -TableSpec.SPIN_DECAY_RATE * w4
+	var k4_w: Vector3 = _spin_acceleration(v4, w4)
 
 	var sixth_h: float = h / 6.0
 	var p1: Vector3 = p + sixth_h * (k1_p + 2.0 * k2_p + 2.0 * k3_p + k4_p)
@@ -622,4 +656,4 @@ static func _step_floor_roll(state: BallState, dt: float) -> void:
 	state.position.z += state.velocity.z * dt
 	state.velocity.x *= damp
 	state.velocity.z *= damp
-	state.spin *= maxf(0.0, 1.0 - TableSpec.SPIN_DECAY_RATE * dt)
+	state.spin *= damp

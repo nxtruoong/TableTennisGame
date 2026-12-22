@@ -13,6 +13,9 @@ func run_all() -> void:
 	_run_case("topspin_magnus_dip", _test_topspin_magnus_dip)
 	_run_case("backspin_magnus_float", _test_backspin_magnus_float)
 	_run_case("sidespin_magnus_curve", _test_sidespin_magnus_curve)
+	_run_case("spin_parameter_magnus_and_saturation", _test_spin_parameter_magnus_and_saturation)
+	_run_case("airspeed_scaled_spin_decay", _test_airspeed_scaled_spin_decay)
+	_run_case("spin_dependent_drag", _test_spin_dependent_drag)
 	_run_case("spin_coupled_bounce_friction", _test_spin_coupled_bounce_friction)
 	_run_case("swept_table_bounce_35ms_and_floor", _test_swept_table_bounce_35ms_and_floor)
 	_run_case("net_mesh_and_net_cord", _test_net_mesh_and_net_cord)
@@ -154,6 +157,71 @@ func _test_sidespin_magnus_curve() -> bool:
 	_assert_true(absf(x_straight) < 0.005, "Zero sidespin should stay straight (x=%.4f)" % x_straight)
 	_assert_true(x_left < -0.06, "Left sidespin (spin.y > 0) should curve toward -X (x=%.4f)" % x_left)
 	_assert_true(x_right > 0.06, "Right sidespin (spin.y < 0) should curve toward +X (x=%.4f)" % x_right)
+	return true
+
+
+func _test_spin_parameter_magnus_and_saturation() -> bool:
+	var pos: Vector3 = Vector3(0.0, 2.0, 1.0)
+	var vel: Vector3 = Vector3(0.0, 0.0, -12.0)
+
+	var low_ball: BallState = _make_ball(pos, vel, Vector3(0.0, -120.0, 0.0))
+	var mid_ball: BallState = _make_ball(pos, vel, Vector3(0.0, -360.0, 0.0))
+	var high_ball: BallState = _make_ball(pos, vel, Vector3(0.0, -720.0, 0.0))
+
+	for _i: int in range(48):
+		low_ball = BallPhysics.step(low_ball, TableSpec.FIXED_DT).state
+		mid_ball = BallPhysics.step(mid_ball, TableSpec.FIXED_DT).state
+		high_ball = BallPhysics.step(high_ball, TableSpec.FIXED_DT).state
+
+	_assert_true(mid_ball.position.x > low_ball.position.x + 0.04,
+		"Higher SP must produce greater lateral Magnus curve (mid=%.4f, low=%.4f)" % [mid_ball.position.x, low_ball.position.x])
+	_assert_true(high_ball.position.x > mid_ball.position.x + 0.02,
+		"Further increasing SP must still increase Magnus curve (high=%.4f, mid=%.4f)" % [high_ball.position.x, mid_ball.position.x])
+	_assert_true(high_ball.position.x < mid_ball.position.x * 1.65,
+		"Saturating C_L(SP) must curve sub-linearly when doubling high spin (high=%.4f, mid=%.4f)" % [high_ball.position.x, mid_ball.position.x])
+	var parallel_accel: Vector3 = BallPhysics.aerodynamic_acceleration(vel, Vector3(0.0, 0.0, -400.0))
+	_assert_true(absf(parallel_accel.x) < 1e-6 and absf(parallel_accel.y) < 1e-6,
+		"Spin parallel to velocity must produce zero transverse Magnus acceleration (%s)" % str(parallel_accel))
+	return true
+
+
+func _test_airspeed_scaled_spin_decay() -> bool:
+	var init_spin: Vector3 = Vector3(-360.0, 0.0, 0.0)
+	var slow_ball: BallState = _make_ball(Vector3(0.0, 3.0, 0.0), Vector3(0.0, 0.0, -4.0), init_spin)
+	var fast_ball: BallState = _make_ball(Vector3(0.0, 3.0, 0.0), Vector3(0.0, 0.0, -20.0), init_spin)
+	var still_ball: BallState = _make_ball(Vector3(0.0, 3.0, 0.0), Vector3.ZERO, init_spin)
+
+	for _i: int in range(60):
+		slow_ball = BallPhysics.step(slow_ball, TableSpec.FIXED_DT).state
+		fast_ball = BallPhysics.step(fast_ball, TableSpec.FIXED_DT).state
+		still_ball = BallPhysics.step(still_ball, TableSpec.FIXED_DT).state
+
+	var slow_loss: float = init_spin.length() - slow_ball.spin.length()
+	var fast_loss: float = init_spin.length() - fast_ball.spin.length()
+	var still_loss: float = init_spin.length() - still_ball.spin.length()
+	_assert_true(slow_loss > 5.0, "Slow flying ball must lose measurable spin in 0.25s (loss=%.2f)" % slow_loss)
+	_assert_true(fast_loss > slow_loss * 1.8,
+		"Higher airspeed must decay spin significantly faster (fast_loss=%.2f, slow_loss=%.2f)" % [fast_loss, slow_loss])
+	_assert_true(still_loss > 0.5 and still_loss < slow_loss,
+		"Still-air spin decay must be smaller than moving-ball decay (still=%.2f, slow=%.2f)" % [still_loss, slow_loss])
+	return true
+
+
+func _test_spin_dependent_drag() -> bool:
+	var vel: Vector3 = Vector3(0.0, 0.0, -14.0)
+	var flat_ball: BallState = _make_ball(Vector3(0.0, 3.0, 0.0), vel, Vector3.ZERO)
+	var spin_ball: BallState = _make_ball(Vector3(0.0, 3.0, 0.0), vel, Vector3(0.0, 0.0, -500.0))
+
+	for _i: int in range(48):
+		flat_ball = BallPhysics.step(flat_ball, TableSpec.FIXED_DT).state
+		spin_ball = BallPhysics.step(spin_ball, TableSpec.FIXED_DT).state
+
+	var flat_drop: float = absf(vel.z) - absf(flat_ball.velocity.z)
+	var spin_drop: float = absf(vel.z) - absf(spin_ball.velocity.z)
+	_assert_true(spin_drop > flat_drop + 0.08,
+		"Higher SP must mildly raise aerodynamic drag (spin_drop=%.3f, flat_drop=%.3f)" % [spin_drop, flat_drop])
+	_assert_true(spin_drop < flat_drop * 1.45,
+		"Spin drag increase must remain mild (spin_drop=%.3f, flat_drop=%.3f)" % [spin_drop, flat_drop])
 	return true
 
 
@@ -411,10 +479,11 @@ func _test_shot_solver_ball_speed_mult_scaling() -> bool:
 	var cfg: GameConfig = GameConfig.new()
 	var calm_top_req: ShotRequest = ShotRequest.new()
 	calm_top_req.contact_position = Vector3(0.0, 0.98, 1.15)
-	calm_top_req.target_xz = Vector2(0.0, -0.95)
+	calm_top_req.target_xz = Vector2(0.0, -1.20)
 	calm_top_req.mode = TableSpec.ShotMode.DRIVE
 	calm_top_req.topspin_input = 0.90
 	calm_top_req.stroke_speed = 0.78
+	calm_top_req.in_sweet_spot = true
 	calm_top_req.ball_speed_mult = cfg.ball_speed_mult_for_request(calm_top_req, false)
 
 	var fast_top_req: ShotRequest = ShotRequest.new()
@@ -423,6 +492,7 @@ func _test_shot_solver_ball_speed_mult_scaling() -> bool:
 	fast_top_req.mode = calm_top_req.mode
 	fast_top_req.topspin_input = calm_top_req.topspin_input
 	fast_top_req.stroke_speed = calm_top_req.stroke_speed
+	fast_top_req.in_sweet_spot = true
 	fast_top_req.ball_speed_mult = GameConfig.shot_speed_scale_for_level(10)
 
 	var slow_top_req: ShotRequest = ShotRequest.new()
@@ -431,6 +501,7 @@ func _test_shot_solver_ball_speed_mult_scaling() -> bool:
 	slow_top_req.mode = calm_top_req.mode
 	slow_top_req.topspin_input = calm_top_req.topspin_input
 	slow_top_req.stroke_speed = calm_top_req.stroke_speed
+	slow_top_req.in_sweet_spot = true
 	slow_top_req.ball_speed_mult = GameConfig.shot_speed_scale_for_level(1)
 
 	var slow_res: ShotResult = ShotSolver.solve(slow_top_req)
