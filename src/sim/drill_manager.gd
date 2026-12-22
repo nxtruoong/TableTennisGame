@@ -81,6 +81,7 @@ func next_feed_request() -> Dictionary:
 	var req: ShotRequest = ShotRequest.new()
 	req.striker = TableSpec.CourtSide.OPPONENT
 	req.contact_position = Vector3(0.0, 1.02, -1.32)
+	req.incoming_velocity = Vector3(0.0, -0.35, -5.5)
 	req.balance = 1.0
 	req.timing_error = 0.0
 	var cue: String = ""

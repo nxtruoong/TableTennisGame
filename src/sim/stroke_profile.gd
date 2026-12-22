@@ -39,9 +39,9 @@ static func for_kind(stroke_kind: StrokeKind) -> StrokeProfile:
 	p.kind = stroke_kind
 	match stroke_kind:
 		StrokeKind.DRIVE:
-			p.nominal_face_pitch_deg = -14.5
-			p.spin_chord_pitch_gain_deg = 12.5
-			var d_dir: Vector2 = Vector2(0.485, 0.875).normalized()
+			p.nominal_face_pitch_deg = -11.5
+			p.spin_chord_pitch_gain_deg = 11.5
+			var d_dir: Vector2 = Vector2(0.695, 0.719).normalized()
 			p.swing_forward = d_dir.x
 			p.swing_up = d_dir.y
 			p.min_swing_speed = 10.0
@@ -49,50 +49,50 @@ static func for_kind(stroke_kind: StrokeKind) -> StrokeProfile:
 			p.ideal_contact_height = TableSpec.TABLE_HEIGHT + 0.22
 			p.ideal_phase = ShotResult.ContactPhase.AT_APEX
 			p.min_net_clearance = 0.030
-			p.pitch_search_min_deg = -34.0
+			p.pitch_search_min_deg = -38.0
 			p.pitch_search_max_deg = 22.0
 			p.timing_pitch_gain_deg = 58.0
 			p.timing_yaw_gain_deg = 44.0
-			p.sidespin_brush_ratio = 0.36
-			p.sidespin_yaw_comp_deg = 9.0
+			p.sidespin_brush_ratio = 0.42
+			p.sidespin_yaw_comp_deg = 19.5
 		StrokeKind.CHOP:
-			p.nominal_face_pitch_deg = 16.0
-			p.spin_chord_pitch_gain_deg = 10.0
-			var c_dir: Vector2 = Vector2(0.375, -0.927).normalized()
+			p.nominal_face_pitch_deg = 14.0
+			p.spin_chord_pitch_gain_deg = 8.0
+			var c_dir: Vector2 = Vector2(0.500, -0.866).normalized()
 			p.swing_forward = c_dir.x
 			p.swing_up = c_dir.y
 			p.min_swing_speed = 5.0
 			p.max_swing_speed = 10.0
 			p.ideal_contact_height = TableSpec.TABLE_HEIGHT + 0.14
 			p.ideal_phase = ShotResult.ContactPhase.FALLING
-			p.min_net_clearance = 0.050
+			p.min_net_clearance = 0.045
 			p.pitch_search_min_deg = -6.0
-			p.pitch_search_max_deg = 48.0
+			p.pitch_search_max_deg = 38.0
 			p.timing_pitch_gain_deg = 50.0
 			p.timing_yaw_gain_deg = 36.0
-			p.sidespin_brush_ratio = 0.32
-			p.sidespin_yaw_comp_deg = 6.5
+			p.sidespin_brush_ratio = 0.34
+			p.sidespin_yaw_comp_deg = 10.0
 		StrokeKind.PUSH:
-			p.nominal_face_pitch_deg = 26.0
-			p.spin_chord_pitch_gain_deg = 12.0
-			var p_dir: Vector2 = Vector2(0.951, -0.309).normalized()
+			p.nominal_face_pitch_deg = 24.0
+			p.spin_chord_pitch_gain_deg = 10.0
+			var p_dir: Vector2 = Vector2(0.788, -0.616).normalized()
 			p.swing_forward = p_dir.x
 			p.swing_up = p_dir.y
 			p.min_swing_speed = 2.0
-			p.max_swing_speed = 4.2
+			p.max_swing_speed = 4.4
 			p.ideal_contact_height = TableSpec.TABLE_HEIGHT + 0.16
 			p.ideal_phase = ShotResult.ContactPhase.AT_APEX
 			p.min_net_clearance = 0.042
-			p.pitch_search_min_deg = 2.0
-			p.pitch_search_max_deg = 64.0
+			p.pitch_search_min_deg = 4.0
+			p.pitch_search_max_deg = 48.0
 			p.timing_pitch_gain_deg = 42.0
 			p.timing_yaw_gain_deg = 32.0
-			p.sidespin_brush_ratio = 0.28
+			p.sidespin_brush_ratio = 0.30
 			p.sidespin_yaw_comp_deg = 5.5
 		StrokeKind.FLAT_HIT:
-			p.nominal_face_pitch_deg = -6.0
+			p.nominal_face_pitch_deg = -4.0
 			p.spin_chord_pitch_gain_deg = 8.0
-			var f_dir: Vector2 = Vector2(0.90, 0.436).normalized()
+			var f_dir: Vector2 = Vector2(0.951, 0.309).normalized()
 			p.swing_forward = f_dir.x
 			p.swing_up = f_dir.y
 			p.min_swing_speed = 8.0
@@ -100,7 +100,7 @@ static func for_kind(stroke_kind: StrokeKind) -> StrokeProfile:
 			p.ideal_contact_height = TableSpec.TABLE_HEIGHT + 0.24
 			p.ideal_phase = ShotResult.ContactPhase.AT_APEX
 			p.min_net_clearance = 0.030
-			p.pitch_search_min_deg = -30.0
+			p.pitch_search_min_deg = -28.0
 			p.pitch_search_max_deg = 24.0
 			p.timing_pitch_gain_deg = 54.0
 			p.timing_yaw_gain_deg = 40.0
@@ -109,7 +109,7 @@ static func for_kind(stroke_kind: StrokeKind) -> StrokeProfile:
 		StrokeKind.SMASH:
 			p.nominal_face_pitch_deg = -13.0
 			p.spin_chord_pitch_gain_deg = 6.0
-			var s_dir: Vector2 = Vector2(0.97, -0.24).normalized()
+			var s_dir: Vector2 = Vector2(0.978, -0.208).normalized()
 			p.swing_forward = s_dir.x
 			p.swing_up = s_dir.y
 			p.min_swing_speed = 14.0
@@ -117,7 +117,7 @@ static func for_kind(stroke_kind: StrokeKind) -> StrokeProfile:
 			p.ideal_contact_height = TableSpec.TABLE_HEIGHT + 0.42
 			p.ideal_phase = ShotResult.ContactPhase.AT_APEX
 			p.min_net_clearance = 0.025
-			p.pitch_search_min_deg = -36.0
+			p.pitch_search_min_deg = -34.0
 			p.pitch_search_max_deg = 16.0
 			p.timing_pitch_gain_deg = 52.0
 			p.timing_yaw_gain_deg = 40.0
@@ -208,7 +208,7 @@ func compute_timing_face_error_deg(timing_error: float, clean_window: float) -> 
 
 static func compute_balance_face_noise_deg(req: ShotRequest) -> Vector2:
 	var clamped_balance: float = clampf(req.balance, 0.0, 1.0)
-	var deficit: float = maxf(0.0, 0.85 - clamped_balance) / 0.85
+	var deficit: float = maxf(0.0, 0.70 - clamped_balance) / 0.70
 	if deficit <= 0.0:
 		return Vector2.ZERO
 	var phase_seed: float = (
@@ -222,8 +222,8 @@ static func compute_balance_face_noise_deg(req: ShotRequest) -> Vector2:
 	var yaw_sign: float = -1.0 if yaw_wave < 0.0 else 1.0
 	if absf(req.timing_error) > 0.01:
 		yaw_sign = signf(req.timing_error)
-	var yaw_mag: float = deficit * (9.0 + 5.0 * absf(yaw_wave))
-	var pitch_mag: float = deficit * (11.0 + 5.0 * absf(cos(phase_seed * 1.3)))
+	var yaw_mag: float = deficit * (10.0 + 5.0 * absf(yaw_wave))
+	var pitch_mag: float = deficit * (12.0 + 5.0 * absf(cos(phase_seed * 1.3)))
 	return Vector2(yaw_sign * yaw_mag, pitch_mag)
 
 

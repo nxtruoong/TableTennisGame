@@ -580,6 +580,10 @@ func _test_spin_aura_describe_shot_and_spin() -> bool:
 
 	var req_chop: ShotRequest = ShotRequest.new()
 	req_chop.striker = TableSpec.CourtSide.OPPONENT
+	req_chop.contact_position = Vector3(0.0, 0.92, -1.35)
+	req_chop.incoming_velocity = Vector3(0.0, -0.4, -9.0)
+	req_chop.incoming_spin = TableSpec.spin_for_travel_direction(260.0, 0.0, -1.0)
+	req_chop.target_xz = Vector2(0.0, 0.95)
 	req_chop.mode = TableSpec.ShotMode.CHOP
 	req_chop.topspin_input = -1.0
 	req_chop.stroke_speed = 0.80
@@ -590,6 +594,10 @@ func _test_spin_aura_describe_shot_and_spin() -> bool:
 
 	var req_short_push: ShotRequest = ShotRequest.new()
 	req_short_push.striker = TableSpec.CourtSide.OPPONENT
+	req_short_push.contact_position = Vector3(0.0, 0.92, -1.05)
+	req_short_push.incoming_velocity = Vector3(0.0, -0.3, -4.5)
+	req_short_push.incoming_spin = TableSpec.spin_for_travel_direction(-160.0, 0.0, -1.0)
+	req_short_push.target_xz = Vector2(0.0, 0.55)
 	req_short_push.mode = TableSpec.ShotMode.PUSH
 	req_short_push.topspin_input = -0.80
 	req_short_push.stroke_distance = 0.16

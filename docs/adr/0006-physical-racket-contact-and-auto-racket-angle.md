@@ -57,19 +57,20 @@ Real swing speeds and spin rates are used. A new persisted `Ball Pace 1-10` slid
 
 - Coordinate convention: `face_normal` is a unit vector in Godot world space pointing outward from the striking rubber surface toward the opponent's half (`face_normal.z < 0` for `PLAYER`, `face_normal.z > 0` for `OPPONENT`). `applied_face_pitch_deg = rad_to_deg(asin(face_normal.y))`: `0 deg` is vertical, negative is closed (tilted down toward table), positive is open (tilted up toward sky).
 - Contact resolution runs in the racket's instantaneous rest frame (`v_rel = v_in - v_racket`) through `BallPhysics.apply_surface_impulse`, then transforms back (`v_out = v_rel_post + v_racket`). Hollow-sphere tangential effective mass `m_eff = (2/5) * m`, stick impulse `J_stick = (1 + e_t) * m_eff * v_slip`, Coulomb slip cap `J_max = mu * J_n`, and `dw = (r x J_t) / I` with `r = -R * face_normal` (Cross 2002, *Am. J. Phys.*; Cross 2005; Cross 2014, *Table Tennis Rubber*; Tiefenbacher and Durey 1994).
-- Rubber profiles:
-  - `ALL_ROUND` (inverted): `e = 0.84` (`-0.0080` per `m/s`, floor `0.56`), `mu = 0.62`, `e_t = 0.16`.
-  - `TACKY_LOOPER` (tacky inverted): `e = 0.80` (`-0.0085` per `m/s`, floor `0.56`), `mu = 0.88`, `e_t = 0.30`.
-  - `SPEED_SMASHER` (carbon / fast short-pips feel): `e = 0.90` (`-0.0060` per `m/s`, floor `0.56`), `mu = 0.42`, `e_t = 0.08`.
-  - `LONG_PIPS_CHOPPER` (low-friction long pips): `e = 0.78` (`-0.0080` per `m/s`, floor `0.56`), `mu = 0.06`, `e_t = 0.00`. Tall flexible pips buckle into Coulomb slip against incoming spin, keeping most incoming angular momentum intact when travel reverses so spin reversal emerges without a special case.
+- Rubber profiles (normal COR drop reflects ABS shell buckling and sponge hysteresis at rally speeds; inverted rubber `e_t` reflects elastic topsheet shear recoil measured by Cross 2010, 2014):
+  - `ALL_ROUND` (inverted): `e = 0.84` (`-0.0120` per `m/s`, floor `0.56`), `mu = 0.62`, `e_t = 0.22`.
+  - `TACKY_LOOPER` (tacky inverted): `e = 0.80` (`-0.0120` per `m/s`, floor `0.56`), `mu = 0.95`, `e_t = 0.48`.
+  - `SPEED_SMASHER` (carbon / fast short-pips feel): `e = 0.90` (`-0.0090` per `m/s`, floor `0.56`), `mu = 0.34`, `e_t = 0.05`.
+  - `LONG_PIPS_CHOPPER` (low-friction long pips): `e = 0.78` (`-0.0100` per `m/s`, floor `0.56`), `mu = 0.045`, `e_t = 0.00`. Tall flexible pips buckle into Coulomb slip against incoming spin, keeping most incoming angular momentum intact when travel reverses so spin reversal emerges without a special case.
 
 ### Stroke kinematics
 
 - Racket head speed ranges mapped from `stroke_speed` (Iino and Kojima 2009, *J. Sports Sci.*; Bankosz and Winiarski 2018):
-  - `PUSH`: `2.0 - 4.2 m/s` (scaled `0.76x - 1.16x` by `stroke_distance` for short vs long push), swing direction `-18 deg` forward-downward.
-  - `CHOP`: `5.0 - 10.0 m/s`, swing direction `-68 deg` steep downward slice to cushion incoming pace and add backspin.
-  - `DRIVE` (loop): `10.0 - 22.0 m/s`, swing direction `+61 deg` upward-forward brush.
-  - `FLAT_HIT`: `8.0 - 16.0 m/s` (mid-height counter/drive bounded by gravity without heavy topspin), swing direction `+26 deg`.
-  - `SMASH` (`FLAT_HIT` above `TABLE_HEIGHT + 0.35 m`): `14.0 - 26.0 m/s`, swing direction `-14 deg` forward-downward.
+  - `PUSH`: `2.0 - 4.4 m/s` (scaled `0.76x - 1.16x` by `stroke_distance` for short vs long push), swing direction `-38 deg` forward-downward, nominal face pitch `+24 deg` (`+34 deg` at full backspin).
+  - `CHOP`: `5.0 - 10.0 m/s`, swing direction `-60 deg` steep downward slice to cushion incoming pace and add backspin, nominal face pitch `+14 deg` (`+22 deg` at full backspin).
+  - `DRIVE` (loop): `10.0 - 22.0 m/s`, swing direction `+46 deg` forward-upward brush, nominal face pitch `-11.5 deg` (`-23 deg` at full topspin).
+  - `FLAT_HIT`: `8.0 - 16.0 m/s` (mid-height counter/drive bounded by gravity without heavy topspin), swing direction `+18 deg`, nominal face pitch `-4 deg`.
+  - `SMASH` (`FLAT_HIT` above `TABLE_HEIGHT + 0.35 m`): `14.0 - 26.0 m/s`, swing direction `-12 deg` forward-downward, nominal face pitch `-13 deg`.
 - Sweet spot adds `+0.045` to effective normal restitution `e`, `+0.05` to `e_t`, and `1.45x` to timing windows.
 - `ball_speed_mult` scales racket head speed directly; overswing (`stroke_speed > 1.0`) scales above `max_swing_speed`.
+- Auto Racket Angle searches face pitch only via 37-sample coarse scan and 10-iteration golden-section refinement using `BallPhysics.simulate_until_first_bounce`, prioritizing opponent-table landings that clear the net by `profile.min_net_clearance`.

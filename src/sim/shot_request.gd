@@ -18,3 +18,5 @@ var in_sweet_spot: bool = false
 var ball_speed_mult: float = 1.0
 var balance: float = 1.0
 var rubber: RubberProfile = null
+var auto_racket_angle: bool = true
+var face_angle_error_deg: Vector2 = Vector2.ZERO
