@@ -20,14 +20,16 @@ const _FLOOR_FRICTION: float = 0.25
 const _FLOOR_REST_HEIGHT_EPS: float = 0.0005
 const _FLOOR_REST_VERTICAL_SPEED_EPS: float = 0.05
 const _FLOOR_ROLL_DAMP_RATE: float = 2.5
-const _SPIN_VERTICAL_BOUNCE_SHIFT: float = 0.045
+const _AIR_KINEMATIC_VISCOSITY := 1.5e-5
 const _SLIP_FRICTION_GAIN: float = 0.38
 const _SLIP_FRICTION_REF_SPEED: float = 15.0
 const _TORSIONAL_SPIN_DAMP: float = 0.08
 const _POS_EPS: float = 0.00005
 
 
-static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult:
+static func step(
+	state: BallState, dt: float = TableSpec.FIXED_DT, table_spin_impact: float = 1.0
+) -> StepResult:
 	var next_state: BallState = state.duplicate_state()
 	var events: Array[CollisionEvent] = []
 	if dt <= 0.0:
@@ -160,32 +162,17 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 				elif hit_side == TableSpec.CourtSide.OPPONENT:
 					next_state.bounces_opponent_side += 1
 
-				var normal: Vector3 = Vector3.UP
-				var restitution: float = TableSpec.TABLE_RESTITUTION
-				var surf_friction: float = TableSpec.TABLE_FRICTION
-				var surf_tan_rest: float = TableSpec.TABLE_TANGENTIAL_RESTITUTION
-				if best_kind == TableSpec.ContactType.TABLE_EDGE:
-					normal = _edge_normal(best_pos)
-					restitution = TableSpec.TABLE_RESTITUTION * 0.78
-					surf_friction = TableSpec.TABLE_FRICTION * 0.45
-					surf_tan_rest = 0.04
-
-				var bounce: Array[Vector3] = apply_surface_impulse(
-					hit_v,
-					hit_w,
-					normal,
-					restitution,
-					surf_friction,
-					surf_tan_rest,
-					TableSpec.TABLE_RESTITUTION_SPEED_DROP,
-					0.72,
-					_SLIP_FRICTION_GAIN,
-					true
-				)
+				var is_edge := best_kind == TableSpec.ContactType.TABLE_EDGE
+				var normal := _edge_normal(best_pos) if is_edge else Vector3.UP
+				var bounce := _table_rebound(hit_v, hit_w, normal, is_edge, table_spin_impact)
 				next_state.position = best_pos + normal * _POS_EPS
 				next_state.velocity = bounce[0]
 				next_state.spin = bounce[1]
-				events.append(CollisionEvent.new(best_kind, hit_side, best_pos, event_frac))
+				var event := CollisionEvent.new(best_kind, hit_side, best_pos, event_frac)
+				event.table_velocity_in = hit_v
+				event.table_spin_in = hit_w
+				event.table_velocity_out = bounce[0]
+				events.append(event)
 
 			TableSpec.ContactType.FLOOR:
 				var floor_side: TableSpec.CourtSide = TableSpec.side_for_z(best_pos.z)
@@ -204,8 +191,7 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 						0.0,
 						0.0,
 						TableSpec.FLOOR_RESTITUTION,
-						_SLIP_FRICTION_GAIN,
-						false
+						_SLIP_FRICTION_GAIN
 					)
 					next_state.position = best_pos + Vector3.UP * _POS_EPS
 					next_state.velocity = floor_bounce[0]
@@ -221,7 +207,8 @@ static func step(state: BallState, dt: float = TableSpec.FIXED_DT) -> StepResult
 static func simulate_until_first_bounce(
 	initial_state: BallState,
 	max_time: float = 2.5,
-	dt: float = TableSpec.FIXED_DT
+	dt: float = TableSpec.FIXED_DT,
+	table_spin_impact: float = 1.0
 ) -> Dictionary:
 	var cur: BallState = initial_state.duplicate_state()
 	var all_events: Array[CollisionEvent] = []
@@ -242,7 +229,7 @@ static func simulate_until_first_bounce(
 	for _i: int in range(max_steps):
 		var prev_pos: Vector3 = cur.position
 		var prev_vel: Vector3 = cur.velocity
-		var res: StepResult = step(cur, dt)
+		var res: StepResult = step(cur, dt, table_spin_impact)
 		cur = res.state
 		var next_elapsed: float = elapsed + dt
 		if cur.position.y > apex_y:
@@ -293,7 +280,8 @@ static func simulate_until_first_bounce(
 					"crossed_net": crossed_net,
 					"net_clearance": net_clearance,
 					"apex_y": apex_y,
-					"pre_bounce_velocity": prev_vel,
+					"table_event": ev,
+					"pre_bounce_velocity": ev.table_velocity_in,
 					"final_state": cur,
 					"events": all_events,
 				}
@@ -343,7 +331,8 @@ static func simulate_until_first_bounce(
 static func simulate_serve_trajectory(
 	initial_state: BallState,
 	max_time: float = 2.5,
-	dt: float = TableSpec.FIXED_DT
+	dt: float = TableSpec.FIXED_DT,
+	table_spin_impact: float = 1.0
 ) -> Dictionary:
 	var cur: BallState = initial_state.duplicate_state()
 	var striker: TableSpec.CourtSide = cur.last_hit_by
@@ -372,7 +361,7 @@ static func simulate_serve_trajectory(
 	var max_steps: int = int(ceilf(max_time / maxf(dt, 1e-6)))
 	for _i: int in range(max_steps):
 		var prev_pos: Vector3 = cur.position
-		var res: StepResult = step(cur, dt)
+		var res: StepResult = step(cur, dt, table_spin_impact)
 		cur = res.state
 		var next_elapsed: float = elapsed + dt
 
@@ -509,6 +498,11 @@ static func aerodynamic_acceleration(vel: Vector3, spin: Vector3) -> Vector3:
 	if cross_len > 1e-9:
 		var sp_perp: float = (TableSpec.BALL_RADIUS * cross_len) / (speed * speed)
 		var c_l: float = lift_coeff_for_spin_param(sp_perp)
+		# Approximate the measured lift valley only at high Reynolds numbers.
+		var reynolds := 2.0 * TableSpec.BALL_RADIUS * speed / _AIR_KINEMATIC_VISCOSITY
+		if reynolds > 60000.0:
+			var valley := 1.0 - smoothstep(0.0, 0.20, absf(sp_perp - 0.5))
+			c_l *= 1.0 - 0.92 * smoothstep(60000.0, 90000.0, reynolds) * valley
 		var lift_dir: Vector3 = cross_wv / cross_len
 		magnus = (_AERO_BASE_FACTOR * c_l * speed * speed) * lift_dir
 	return drag + magnus
@@ -580,6 +574,55 @@ static func _detect_net_hit(p0: Vector3, p1: Vector3) -> Dictionary:
 	}
 
 
+static func _table_rebound(
+	velocity: Vector3, spin: Vector3, normal: Vector3, is_edge: bool, spin_impact: float
+) -> Array[Vector3]:
+	var spun := _table_impulse(velocity, spin, normal, is_edge)
+	var gain := clampf(spin_impact, 0.0, 2.5)
+	if is_equal_approx(gain, 1.0) or spin.is_zero_approx():
+		return spun
+
+	# Amplify the change from spin at contact. Keep the incoming spin in flight
+	# and blend the rotation response between the two calculated rebounds.
+	var flat := _table_impulse(velocity, Vector3.ZERO, normal, is_edge)
+	return [
+		flat[0].lerp(spun[0], gain),
+		(flat[1] + spin).lerp(spun[1], minf(1.0, gain)),
+	]
+
+
+static func _table_impulse(velocity: Vector3, spin: Vector3, normal: Vector3, is_edge: bool) -> Array[Vector3]:
+	var approach := maxf(0.0, -velocity.dot(normal))
+	var tangent := velocity.slide(normal)
+	var surface := spin.cross(-normal * TableSpec.BALL_RADIUS)
+	var slip := tangent + surface
+	# Inaba et al. report signed contact speed in km/h. Overspin reverses the slip.
+	var travel := tangent.normalized()
+	var signed_slip := slip.dot(travel)
+	var friction := clampf(0.2526 + 0.0011 * 3.6 * signed_slip, 0.19, 0.36)
+	var restitution := clampf(0.99 - 0.019 * approach, 0.72, 0.91)
+	# Keep spin readable at rally speeds. Fade the gameplay adjustment out for hard impacts.
+	var rally := 1.0 - smoothstep(3.5, 6.5, approach)
+	var rolling := -surface.dot(travel)
+	var bias := rally * clampf(rolling / 5.0, -1.0, 1.0)
+	var grip := smoothstep(2.0, 2.8, approach) * smoothstep(0.0, 1.0, signed_slip)
+	friction *= 1.0 - 0.38 * bias * grip
+	restitution = minf(0.95, restitution - 0.045 * bias)
+	return apply_surface_impulse(
+		velocity, spin, normal,
+		restitution * 0.78 if is_edge else restitution,
+		friction * 0.45 if is_edge else friction,
+		0.04 if is_edge else TableSpec.TABLE_TANGENTIAL_RESTITUTION
+	)
+
+
+static func table_spin_kick(event: CollisionEvent) -> Vector3:
+	var is_edge := event.contact_type == TableSpec.ContactType.TABLE_EDGE
+	var normal := _edge_normal(event.position) if is_edge else Vector3.UP
+	var flat := _table_impulse(event.table_velocity_in, Vector3.ZERO, normal, is_edge)
+	return event.table_velocity_out - flat[0]
+
+
 static func _edge_normal(hit_pos: Vector3) -> Vector3:
 	var tilt: Vector3 = Vector3.ZERO
 	var ax: float = absf(hit_pos.x)
@@ -604,8 +647,7 @@ static func apply_surface_impulse(
 	tangential_restitution: float = 0.0,
 	restitution_speed_drop: float = 0.0,
 	min_restitution: float = 0.65,
-	slip_friction_gain: float = 0.0,
-	apply_spin_vertical_shift: bool = false
+	slip_friction_gain: float = 0.0
 ) -> Array[Vector3]:
 	var v_n: float = vel.dot(normal)
 	if v_n >= 0.0:
@@ -623,16 +665,9 @@ static func apply_surface_impulse(
 	var r: Vector3 = -normal * TableSpec.BALL_RADIUS
 	var v_tan: Vector3 = vel - normal * v_n
 	var spin_surface_vel: Vector3 = spin.cross(r)
-	spin_surface_vel -= normal * spin_surface_vel.dot(normal)
-
-	if apply_spin_vertical_shift and v_tan.length() > 0.25:
-		var travel_dir: Vector3 = v_tan.normalized()
-		var spin_alignment: float = clampf((-spin_surface_vel.dot(travel_dir)) / 9.0, -1.0, 1.0)
-		eff_restitution = clampf(eff_restitution * (1.0 - _SPIN_VERTICAL_BOUNCE_SHIFT * spin_alignment), 0.68, 0.94)
 
 	var j_n: float = TableSpec.BALL_MASS * (1.0 + eff_restitution) * impact_speed_n
-	var v_contact: Vector3 = vel + spin.cross(r)
-	var v_slip: Vector3 = v_contact - normal * v_contact.dot(normal)
+	var v_slip := v_tan + spin_surface_vel
 	var slip_speed: float = v_slip.length()
 
 	var j_t: Vector3 = Vector3.ZERO

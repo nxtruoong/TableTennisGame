@@ -560,6 +560,32 @@ def mp_to_blender(lm, yaw_mat, mirror_x=False):
     return yaw_mat @ vec((x, y, z))
 
 
+def forehand_landmarks(frames, index):
+    # The fused front/back views have abrupt depth sign changes at frames 3 and 18.
+    # Filter depth more strongly than the visible sweep across the image.
+    samples = [frames[max(0, min(index + i, len(frames) - 1))]["landmarks_mp"] for i in range(-2, 3)]
+    result = {}
+    for name in samples[2]:
+        points = [vec(sample[name]) for sample in samples]
+        p = (points[1] + 2 * points[2] + points[3]) / 4
+        p.z = sum(weight * point.z for weight, point in zip((1, 2, 3, 2, 1), points)) / 9
+        result[name] = p
+    return result
+
+
+def forehand_weight_shift(phase):
+    # Root-relative landmarks lose the translation between the two planted feet.
+    # Ready, load on the right, drive forward, finish over the left, recover.
+    keys = [(0, (0, 0, 0.79)), (11, (-0.09, 0.045, 0.735)),
+            (19, (0.025, -0.025, 0.79)), (23, (0.085, -0.04, 0.815)),
+            (35, (0, 0, 0.79))]
+    for (start, a), (end, b) in zip(keys, keys[1:]):
+        if phase <= end:
+            t = (phase - start) / (end - start)
+            return vec(a).lerp(vec(b), t * t * (3 - 2 * t))
+    return vec(keys[-1][1])
+
+
 def retarget_mocap_clip(arm_obj, json_path):
     with open(json_path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -623,10 +649,11 @@ def retarget_mocap_clip(arm_obj, json_path):
     arm_obj.animation_data.action = action
 
     n_frames = len(frames)
+    forehand = action_name == "fh_drive_topspin"
     for idx, fr in enumerate(frames):
         bpy.context.scene.frame_set(idx)
         reset_pose(arm_obj)
-        lms = fr["landmarks_mp"]
+        lms = forehand_landmarks(frames, idx) if forehand else fr["landmarks_mp"]
 
         def pt(name):
             return mp_to_blender(lms[name], yaw_mat, mirror_x) * scale
@@ -654,7 +681,9 @@ def retarget_mocap_clip(arm_obj, json_path):
         hip_mid = 0.5 * (l_hip + r_hip)
         sh_mid = 0.5 * (l_sh + r_sh)
 
-        if use_mocap_legs:
+        if forehand:
+            hips_world_x, hips_world_y, hips_world_z = forehand_weight_shift(35 * idx / max(n_frames - 1, 1))
+        elif use_mocap_legs:
             ankle_mid = 0.5 * (l_an + r_an)
             hips_world_x = max(-0.20, min(0.20, -(ankle_mid.x - hip_mid.x) * 0.90))
             hips_world_y = max(-0.20, min(0.20, -(ankle_mid.y - hip_mid.y) * 0.90))
@@ -705,7 +734,10 @@ def retarget_mocap_clip(arm_obj, json_path):
         aim_bone_world(arm_obj, "Neck", torso_up.lerp(vec((0, 0, 1)), 0.40).normalized(), head_fwd)
         aim_bone_world(arm_obj, "Head", vec((0, 0, 1)).lerp(torso_up, 0.25).normalized(), head_fwd)
 
-        if use_mocap_legs:
+        if forehand:
+            solve_leg_ik(arm_obj, "R", vec((-0.28, 0.12, 0.115)), vec((-0.38 + hips_world_x, -0.48, 0.46)))
+            solve_leg_ik(arm_obj, "L", vec((0.28, -0.10, 0.115)), vec((0.34 + hips_world_x, -0.57, 0.46)))
+        elif use_mocap_legs:
             stance_scale_x = 0.96
             fr_rel = r_an - hip_mid
             fl_rel = l_an - hip_mid
@@ -734,6 +766,9 @@ def retarget_mocap_clip(arm_obj, json_path):
 
         foot_r_fwd = clamped_foot_dir(r_hl, r_fi, 16.0, 44.0, 28.0 + max(-10.0, min(14.0, hip_yaw_deg * 0.45)))
         foot_l_fwd = clamped_foot_dir(l_hl, l_fi, -32.0, -10.0, -20.0 + max(-8.0, min(8.0, hip_yaw_deg * 0.25)))
+        if forehand:
+            foot_r_fwd = vec((-0.42, -0.91, 0))
+            foot_l_fwd = vec((0.27, -0.96, 0))
         aim_bone_world(arm_obj, "Foot.R", (foot_r_fwd + vec((0, 0, -0.42))).normalized(), vec((0, 0, 1)))
         aim_bone_world(arm_obj, "Toe.R", foot_r_fwd, vec((0, 0, 1)))
         aim_bone_world(arm_obj, "Foot.L", (foot_l_fwd + vec((0, 0, -0.42))).normalized(), vec((0, 0, 1)))
@@ -750,6 +785,10 @@ def retarget_mocap_clip(arm_obj, json_path):
         scale_r = max(0.88, min(1.06, rig_arm_len_r / mp_arm_r)) if mp_arm_r > 0.15 else 1.0
         r_el_target = rig_sh_r + (r_el - r_sh) * scale_r
         r_wr_target = rig_sh_r + (r_wr - r_sh) * scale_r
+        if forehand:
+            sweep = math.exp(-((idx / max(n_frames - 1, 1) - 0.51) / 0.11) ** 2)
+            r_wr_target.y -= 0.14 * sweep
+            r_el_target.y += 0.12 * (1.0 - sweep)
 
         forearm_dir_r = (r_wr_target - r_el_target)
         forearm_dir_r = forearm_dir_r.normalized() if forearm_dir_r.length > 1e-4 else vec((-0.4, -0.9, 0.1)).normalized()
@@ -776,7 +815,7 @@ def retarget_mocap_clip(arm_obj, json_path):
             tilt_env = 1.0
         else:
             # Close the blade strongest through backswing & contact sweep (u=0.20..0.55), then relax into upright salute!
-            contact_bell = math.exp(-((u - 0.42) / 0.22) ** 2)
+            contact_bell = math.exp(-((u - (0.51 if forehand else 0.42)) / 0.22) ** 2)
             vert_relax = max(0.25, 1.0 - max(0.0, blade_dir_r.z - 0.45) * 1.35)
             tilt_env = contact_bell * vert_relax
         frame_tilt = (peak_tilt[0] * tilt_env, peak_tilt[1] * tilt_env, peak_tilt[2] * tilt_env)

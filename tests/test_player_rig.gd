@@ -16,6 +16,7 @@ func run_all() -> void:
 	_run_case("rigged_glb_skeleton_racket_and_25_actions", _test_rigged_glb_skeleton_racket_and_25_actions)
 	_run_case("player_rig_controller_applies_spin_tilt", _test_player_rig_controller_applies_spin_tilt)
 	_run_case("player_rig_controller_reaches_contact_height_and_aligns_face_normal", _test_player_rig_controller_reaches_contact_height_and_aligns_face_normal)
+	_run_case("forehand_load_and_follow_through", _test_forehand_motion)
 	_run_case("racket_tilt_modifier_additive_preserves_base_pose", _test_racket_tilt_modifier_additive_preserves_base_pose)
 	_run_case("player_rig_controller_syncs_footwork_and_urgent_actions", _test_player_rig_controller_syncs_footwork)
 	_run_case("strike_zone_visual_syncs_rings_and_balance_bar", _test_strike_zone_visual_syncs)
@@ -113,7 +114,7 @@ func _test_racket_tilt_solver_action_mapping() -> bool:
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.PUSH, -0.85, 0.0, 0.90, true, false) == &"bh_push", "Backhand push maps to bh_push")
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, 0.60, false, false) == &"fh_flat_hit", "Flat hit maps to fh_flat_hit")
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, 0.60, false, true) == &"fh_smash", "High smash maps to fh_smash")
-	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"fh_drive_topspin"), 13.0 / 30.0), "fh_drive_topspin contact time must be 13/30")
+	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"fh_drive_topspin"), 18.0 / 30.0), "Forehand contact should match the rising sweep at frame 18")
 	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"bh_drive_topspin"), 12.0 / 30.0), "bh_drive_topspin contact time must be 12/30")
 	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"fh_chop_backspin"), 16.0 / 30.0), "fh_chop_backspin contact time must be 16/30")
 	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"serve_toss_stroke"), 20.0 / 30.0), "serve_toss_stroke contact time must be 20/30")
@@ -194,6 +195,38 @@ func _test_rigged_glb_skeleton_racket_and_25_actions() -> bool:
 			_assert_true(max_keys >= 30, "Mocap fh_drive_topspin must contain dense per-frame keys (>= 30), got %d" % max_keys)
 
 	rig_root.free()
+	return true
+
+
+func _test_forehand_motion() -> bool:
+	var rig := PlayerRigController.new()
+	var player := rig.get_animation_player()
+	var skeleton := rig.get_skeleton()
+	var hips := skeleton.find_bone("Hips")
+	var wrist := skeleton.find_bone("Hand.R")
+	var foot := skeleton.find_bone("Foot.R")
+	var fw := PlayerFootworkState.new()
+	fw.recommended_action = &"aim_lock"
+	rig.sync_footwork(fw, 0.016, true)
+	player.advance(0.5)
+	var loaded := RacketTiltModifier.compute_bone_global_pose(skeleton, hips).origin
+	var planted := RacketTiltModifier.compute_bone_global_pose(skeleton, foot).origin
+	var low := RacketTiltModifier.compute_bone_global_pose(skeleton, wrist).origin
+	_assert_true(low.y < loaded.y, "Loaded wrist must drop below the hip")
+	rig.sync_footwork(fw, 0.016, false)
+	_assert_true(rig.get_current_action() == &"aim_lock", "Cancelling topspin should restore aim")
+	rig.sync_footwork(fw, 0.016, true)
+	player.advance(0.5)
+	var req := ShotRequest.new()
+	req.topspin_input = 1.0
+	rig.play_shot(req, ShotResult.new())
+	for frame in range(12):
+		player.advance(1.0 / 60.0)
+	var finish := RacketTiltModifier.compute_bone_global_pose(skeleton, hips).origin
+	_assert_true(absf(finish.x - loaded.x) > 0.12, "Forehand must transfer weight across the stance")
+	_assert_true(RacketTiltModifier.compute_bone_global_pose(skeleton, wrist).origin.y > low.y + 0.60, "Forehand should finish high")
+	_assert_true(RacketTiltModifier.compute_bone_global_pose(skeleton, foot).origin.distance_to(planted) < 0.015, "Right foot must stay planted")
+	rig.free()
 	return true
 
 
@@ -503,21 +536,17 @@ func _test_strike_zone_visual_syncs() -> bool:
 
 func _test_game_config_speed_levels() -> bool:
 	var cfg: GameConfig = GameConfig.new()
-	_assert_true(cfg.speed_level == GameConfig.DEFAULT_SPEED_LEVEL and cfg.time_scale() < 0.80,
-		"Default game speed must be calmer than full 1.0x (lvl=%d, scale=%.2f)" % [cfg.speed_level, cfg.time_scale()])
+	_assert_screenshot_defaults(cfg)
+	_assert_true(is_equal_approx(cfg.time_scale(), 0.60), "Default game speed must run at 0.60x")
 	_assert_true(is_equal_approx(GameConfig.time_scale_for_level(1), GameConfig.MIN_TIME_SCALE),
 		"Speed level 1 must map to MIN_TIME_SCALE")
 	_assert_true(is_equal_approx(GameConfig.time_scale_for_level(10), GameConfig.MAX_TIME_SCALE),
 		"Speed level 10 must map to MAX_TIME_SCALE")
-	_assert_true(cfg.move_speed_level == GameConfig.DEFAULT_MOVE_SPEED_LEVEL and absf(cfg.move_speed_scale() - 1.10) < 0.005,
-		"Default move speed level 6 must map to 1.10x, got %.3f" % cfg.move_speed_scale())
-	_assert_true(cfg.topspin_speed_level == 4 and absf(cfg.shot_speed_scale(GameConfig.ShotSpeedCategory.TOPSPIN) - 0.76) < 0.005,
-		"Default topspin speed must be calmer at level 4 (0.76x), got lvl=%d (%.3f)" % [cfg.topspin_speed_level, cfg.shot_speed_scale(GameConfig.ShotSpeedCategory.TOPSPIN)])
+	_assert_true(is_equal_approx(cfg.move_speed_scale(), 1.30), "Default move speed must run at 1.30x")
+	_assert_true(is_equal_approx(cfg.shot_speed_scale(GameConfig.ShotSpeedCategory.TOPSPIN), 1.0),
+		"Default topspin speed must run at 1.00x")
 
-	_assert_true(cfg.auto_racket_angle == GameConfig.DEFAULT_AUTO_RACKET_ANGLE and cfg.auto_racket_angle,
-		"auto_racket_angle must default to true")
-	_assert_true(cfg.ball_pace_level == GameConfig.DEFAULT_BALL_PACE_LEVEL and absf(cfg.ball_pace_scale() - 0.667) < 0.01,
-		"Default ball_pace_level 5 must map to ~0.667x, got lvl=%d (%.3f)" % [cfg.ball_pace_level, cfg.ball_pace_scale()])
+	_assert_true(absf(cfg.ball_pace_scale() - 0.667) < 0.01, "Default ball pace must run at about 0.67x")
 	_assert_true(is_equal_approx(GameConfig.ball_pace_scale_for_level(1), GameConfig.MIN_BALL_PACE_SCALE),
 		"Ball pace level 1 must map to MIN_BALL_PACE_SCALE")
 	_assert_true(is_equal_approx(GameConfig.ball_pace_scale_for_level(10), GameConfig.MAX_BALL_PACE_SCALE),
@@ -526,7 +555,6 @@ func _test_game_config_speed_levels() -> bool:
 	var prev_spd: float = 0.0
 	var prev_pace: float = 0.0
 	var prev_move: float = 0.0
-	var prev_sens: float = 0.0
 	var prev_shot: float = 0.0
 	var prev_win: float = 9.0
 	var prev_rise: float = 9.0
@@ -534,28 +562,23 @@ func _test_game_config_speed_levels() -> bool:
 		var sc: float = GameConfig.time_scale_for_level(lvl)
 		var bp: float = GameConfig.ball_pace_scale_for_level(lvl)
 		var mv: float = GameConfig.move_speed_scale_for_level(lvl)
-		var sens: float = GameConfig.swipe_sensitivity_scale_for_level(lvl)
 		var sh: float = GameConfig.shot_speed_scale_for_level(lvl)
 		var win: float = GameConfig.timing_window_scale_for_level(lvl)
 		var rise: float = GameConfig.early_rise_timing_mult_for_level(lvl)
 		_assert_true(sc > prev_spd, "Game speed scale must increase monotonically at level %d" % lvl)
 		_assert_true(bp > prev_pace, "Ball pace scale must increase monotonically at level %d" % lvl)
 		_assert_true(mv > prev_move, "Move speed scale must increase monotonically at level %d" % lvl)
-		_assert_true(sens > prev_sens, "Swipe sensitivity scale must increase monotonically at level %d" % lvl)
 		_assert_true(sh > prev_shot, "Shot ball speed scale must increase monotonically at level %d" % lvl)
 		_assert_true(win < prev_win, "Timing window scale must tighten monotonically at level %d" % lvl)
 		_assert_true(rise < prev_rise, "Early rise timing mult must tighten monotonically at level %d" % lvl)
 		prev_spd = sc
 		prev_pace = bp
 		prev_move = mv
-		prev_sens = sens
 		prev_shot = sh
 		prev_win = win
 		prev_rise = rise
-	_assert_true(absf(cfg.swipe_sensitivity_scale() - 1.05) < 0.01,
-		"Default swipe sensitivity level 5 must map to ~1.05x, got %.3f" % cfg.swipe_sensitivity_scale())
-	_assert_true(absf(cfg.early_rise_timing_mult() - 0.46) < 0.02,
-		"Default timing strictness level 6 must map early rise mult to ~0.46x, got %.3f" % cfg.early_rise_timing_mult())
+	_assert_true(is_equal_approx(cfg.early_rise_timing_mult(), 0.32),
+		"Default timing strictness must map early rise timing to 0.32x")
 	_assert_true(cfg.set_speed_level(-5) == 1 and cfg.set_speed_level(42) == 10,
 		"set_speed_level must clamp strictly to 1..10")
 	_assert_true(cfg.adjust_speed_level(-3) == 7, "adjust_speed_level(-3) from 10 must yield 7")
@@ -567,12 +590,20 @@ func _test_game_config_speed_levels() -> bool:
 	_assert_true(cfg.set_move_speed_level(-2) == 1 and cfg.set_move_speed_level(99) == 10,
 		"set_move_speed_level must clamp strictly to 1..10")
 	_assert_true(cfg.adjust_move_speed_level(-4) == 6, "adjust_move_speed_level(-4) from 10 must yield 6")
-	_assert_true(cfg.set_swipe_sensitivity_level(-2) == 1 and cfg.set_swipe_sensitivity_level(99) == 10,
-		"set_swipe_sensitivity_level must clamp strictly to 1..10")
-	_assert_true(cfg.adjust_swipe_sensitivity_level(-4) == 6, "adjust_swipe_sensitivity_level(-4) from 10 must yield 6")
 	_assert_true(cfg.set_timing_strictness_level(0) == 1 and cfg.set_timing_strictness_level(20) == 10,
 		"set_timing_strictness_level must clamp strictly to 1..10")
 	_assert_true(cfg.adjust_timing_strictness_level(-2) == 8, "adjust_timing_strictness_level(-2) from 10 must yield 8")
+
+	cfg.set_table_spin_impact(-0.5)
+	cfg.set_racket_spin_impact(3.0)
+	_assert_true(is_zero_approx(cfg.table_spin_impact) and is_equal_approx(cfg.racket_spin_impact, 2.5),
+		"Spin impact values must clamp to the slider range")
+	cfg.set_table_spin_impact(NAN)
+	cfg.set_racket_spin_impact(INF)
+	_assert_true(is_equal_approx(cfg.table_spin_impact, 2.5) and is_equal_approx(cfg.racket_spin_impact, 2.0),
+		"Invalid spin impact values must restore their own defaults")
+	cfg.set_table_spin_impact(0.50)
+	cfg.set_racket_spin_impact(1.50)
 
 	cfg.set_shot_speed_level(GameConfig.ShotSpeedCategory.TOPSPIN, 2)
 	cfg.set_shot_speed_level(GameConfig.ShotSpeedCategory.SIDESPIN, 4)
@@ -610,14 +641,19 @@ func _test_game_config_speed_levels() -> bool:
 		"Serve must route to SERVE speed dial regardless of mode")
 
 	cfg.reset_defaults()
-	_assert_true(cfg.speed_level == GameConfig.DEFAULT_SPEED_LEVEL
-		and cfg.ball_pace_level == GameConfig.DEFAULT_BALL_PACE_LEVEL
-		and cfg.auto_racket_angle == GameConfig.DEFAULT_AUTO_RACKET_ANGLE
-		and cfg.move_speed_level == GameConfig.DEFAULT_MOVE_SPEED_LEVEL
-		and cfg.topspin_speed_level == GameConfig.DEFAULT_TOPSPIN_SPEED_LEVEL
-		and cfg.serve_speed_level == GameConfig.DEFAULT_SERVE_SPEED_LEVEL,
-		"reset_defaults must restore all config levels and auto_racket_angle cleanly")
+	_assert_screenshot_defaults(cfg)
 	return true
+
+
+func _assert_screenshot_defaults(cfg: GameConfig) -> void:
+	_assert_true(cfg.speed_level == 5 and cfg.ball_pace_level == 5 and cfg.auto_racket_angle
+		and cfg.move_speed_level == 8 and cfg.timing_strictness_level == 10,
+		"Gameplay defaults must match the tested settings")
+	var shot_levels := [cfg.topspin_speed_level, cfg.sidespin_speed_level, cfg.chop_speed_level,
+		cfg.push_speed_level, cfg.flat_smash_speed_level, cfg.serve_speed_level]
+	_assert_true(shot_levels == [7, 5, 6, 6, 8, 6], "Shot speed defaults must match the tested settings")
+	_assert_true(is_equal_approx(cfg.table_spin_impact, 2.5) and is_equal_approx(cfg.racket_spin_impact, 2.0),
+		"Spin impact defaults must match the tested settings")
 
 
 func _test_table_tennis_sfx_streams() -> bool:
@@ -738,6 +774,9 @@ func _test_court_callouts() -> bool:
 func _test_spin_aura_describe_shot_and_spin() -> bool:
 	var req_drive: ShotRequest = ShotRequest.new()
 	req_drive.striker = TableSpec.CourtSide.OPPONENT
+	req_drive.contact_position = Vector3(0.0, 0.98, -1.20)
+	req_drive.incoming_velocity = Vector3(0.0, -0.3, -7.0)
+	req_drive.target_xz = Vector2(0.0, 0.95)
 	req_drive.mode = TableSpec.ShotMode.DRIVE
 	req_drive.topspin_input = 0.90
 	req_drive.sidespin_input = 0.95

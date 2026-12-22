@@ -12,7 +12,7 @@ enum ShotSpeedCategory {
 
 const MIN_SPEED_LEVEL: int = 1
 const MAX_SPEED_LEVEL: int = 10
-const DEFAULT_SPEED_LEVEL: int = 6
+const DEFAULT_SPEED_LEVEL: int = 5
 const MIN_TIME_SCALE: float = 0.28
 const MAX_TIME_SCALE: float = 1.00
 
@@ -22,22 +22,19 @@ const DEFAULT_BALL_PACE_LEVEL: int = 5
 const MIN_BALL_PACE_SCALE: float = 0.40
 const MAX_BALL_PACE_SCALE: float = 1.00
 const DEFAULT_AUTO_RACKET_ANGLE: bool = true
+const DEFAULT_TABLE_SPIN_IMPACT: float = 2.5
+const DEFAULT_RACKET_SPIN_IMPACT: float = 2.0
+const MAX_SPIN_IMPACT: float = 2.5
 
 const MIN_MOVE_SPEED_LEVEL: int = 1
 const MAX_MOVE_SPEED_LEVEL: int = 10
-const DEFAULT_MOVE_SPEED_LEVEL: int = 6
+const DEFAULT_MOVE_SPEED_LEVEL: int = 8
 const MIN_MOVE_SPEED_SCALE: float = 0.60
 const MAX_MOVE_SPEED_SCALE: float = 1.50
 
-const MIN_SWIPE_SENSITIVITY_LEVEL: int = 1
-const MAX_SWIPE_SENSITIVITY_LEVEL: int = 10
-const DEFAULT_SWIPE_SENSITIVITY_LEVEL: int = 5
-const MIN_SWIPE_SENSITIVITY_SCALE: float = 0.45
-const MAX_SWIPE_SENSITIVITY_SCALE: float = 1.80
-
 const MIN_TIMING_STRICTNESS_LEVEL: int = 1
 const MAX_TIMING_STRICTNESS_LEVEL: int = 10
-const DEFAULT_TIMING_STRICTNESS_LEVEL: int = 6
+const DEFAULT_TIMING_STRICTNESS_LEVEL: int = 10
 const MAX_TIMING_WINDOW_SCALE: float = 1.35
 const MIN_TIMING_WINDOW_SCALE: float = 0.55
 const MAX_EARLY_RISE_TIMING_MULT: float = 0.64
@@ -48,18 +45,19 @@ const MAX_SHOT_BALL_SPEED_LEVEL: int = 10
 const MIN_SHOT_BALL_SPEED_SCALE: float = 0.52
 const MAX_SHOT_BALL_SPEED_SCALE: float = 1.24
 
-const DEFAULT_TOPSPIN_SPEED_LEVEL: int = 4
+const DEFAULT_TOPSPIN_SPEED_LEVEL: int = 7
 const DEFAULT_SIDESPIN_SPEED_LEVEL: int = 5
 const DEFAULT_CHOP_SPEED_LEVEL: int = 6
 const DEFAULT_PUSH_SPEED_LEVEL: int = 6
-const DEFAULT_FLAT_SMASH_SPEED_LEVEL: int = 5
+const DEFAULT_FLAT_SMASH_SPEED_LEVEL: int = 8
 const DEFAULT_SERVE_SPEED_LEVEL: int = 6
 
 var speed_level: int = DEFAULT_SPEED_LEVEL
 var ball_pace_level: int = DEFAULT_BALL_PACE_LEVEL
 var auto_racket_angle: bool = DEFAULT_AUTO_RACKET_ANGLE
+var table_spin_impact: float = DEFAULT_TABLE_SPIN_IMPACT
+var racket_spin_impact: float = DEFAULT_RACKET_SPIN_IMPACT
 var move_speed_level: int = DEFAULT_MOVE_SPEED_LEVEL
-var swipe_sensitivity_level: int = DEFAULT_SWIPE_SENSITIVITY_LEVEL
 var timing_strictness_level: int = DEFAULT_TIMING_STRICTNESS_LEVEL
 
 var topspin_speed_level: int = DEFAULT_TOPSPIN_SPEED_LEVEL
@@ -88,12 +86,6 @@ static func move_speed_scale_for_level(level: int) -> float:
 	return lerpf(MIN_MOVE_SPEED_SCALE, MAX_MOVE_SPEED_SCALE, t)
 
 
-static func swipe_sensitivity_scale_for_level(level: int) -> float:
-	var clamped: int = clampi(level, MIN_SWIPE_SENSITIVITY_LEVEL, MAX_SWIPE_SENSITIVITY_LEVEL)
-	var t: float = float(clamped - MIN_SWIPE_SENSITIVITY_LEVEL) / float(MAX_SWIPE_SENSITIVITY_LEVEL - MIN_SWIPE_SENSITIVITY_LEVEL)
-	return lerpf(MIN_SWIPE_SENSITIVITY_SCALE, MAX_SWIPE_SENSITIVITY_SCALE, t)
-
-
 static func timing_window_scale_for_level(level: int) -> float:
 	var clamped: int = clampi(level, MIN_TIMING_STRICTNESS_LEVEL, MAX_TIMING_STRICTNESS_LEVEL)
 	var t: float = float(clamped - MIN_TIMING_STRICTNESS_LEVEL) / float(MAX_TIMING_STRICTNESS_LEVEL - MIN_TIMING_STRICTNESS_LEVEL)
@@ -116,8 +108,9 @@ func reset_defaults() -> void:
 	speed_level = DEFAULT_SPEED_LEVEL
 	ball_pace_level = DEFAULT_BALL_PACE_LEVEL
 	auto_racket_angle = DEFAULT_AUTO_RACKET_ANGLE
+	table_spin_impact = DEFAULT_TABLE_SPIN_IMPACT
+	racket_spin_impact = DEFAULT_RACKET_SPIN_IMPACT
 	move_speed_level = DEFAULT_MOVE_SPEED_LEVEL
-	swipe_sensitivity_level = DEFAULT_SWIPE_SENSITIVITY_LEVEL
 	timing_strictness_level = DEFAULT_TIMING_STRICTNESS_LEVEL
 	topspin_speed_level = DEFAULT_TOPSPIN_SPEED_LEVEL
 	sidespin_speed_level = DEFAULT_SIDESPIN_SPEED_LEVEL
@@ -158,6 +151,18 @@ func set_auto_racket_angle(enabled: bool) -> bool:
 	return auto_racket_angle
 
 
+func set_table_spin_impact(multiplier: float) -> void:
+	table_spin_impact = _clamp_spin_impact(multiplier, DEFAULT_TABLE_SPIN_IMPACT)
+
+
+func set_racket_spin_impact(multiplier: float) -> void:
+	racket_spin_impact = _clamp_spin_impact(multiplier, DEFAULT_RACKET_SPIN_IMPACT)
+
+
+static func _clamp_spin_impact(multiplier: float, fallback: float) -> float:
+	return clampf(multiplier, 0.0, MAX_SPIN_IMPACT) if is_finite(multiplier) else fallback
+
+
 func set_move_speed_level(level: int) -> int:
 	move_speed_level = clampi(level, MIN_MOVE_SPEED_LEVEL, MAX_MOVE_SPEED_LEVEL)
 	return move_speed_level
@@ -169,19 +174,6 @@ func adjust_move_speed_level(delta: int) -> int:
 
 func move_speed_scale() -> float:
 	return move_speed_scale_for_level(move_speed_level)
-
-
-func set_swipe_sensitivity_level(level: int) -> int:
-	swipe_sensitivity_level = clampi(level, MIN_SWIPE_SENSITIVITY_LEVEL, MAX_SWIPE_SENSITIVITY_LEVEL)
-	return swipe_sensitivity_level
-
-
-func adjust_swipe_sensitivity_level(delta: int) -> int:
-	return set_swipe_sensitivity_level(swipe_sensitivity_level + delta)
-
-
-func swipe_sensitivity_scale() -> float:
-	return swipe_sensitivity_scale_for_level(swipe_sensitivity_level)
 
 
 func set_timing_strictness_level(level: int) -> int:

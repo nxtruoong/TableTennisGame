@@ -25,8 +25,6 @@ const SPIN_TORQUE_COEFF: float = 0.08
 const SPIN_SELF_SPEED_FACTOR: float = 0.40
 
 const TABLE_RESTITUTION: float = 0.87
-const TABLE_RESTITUTION_SPEED_DROP: float = 0.006
-const TABLE_FRICTION: float = 0.36
 const TABLE_TANGENTIAL_RESTITUTION: float = 0.14
 const EDGE_BAND: float = 0.025
 const NET_CORD_RESTITUTION: float = 0.45

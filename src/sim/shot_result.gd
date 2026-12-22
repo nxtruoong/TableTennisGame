@@ -10,6 +10,7 @@ enum ContactPhase {
 
 var launch_velocity: Vector3 = Vector3.ZERO
 var launch_spin: Vector3 = Vector3.ZERO
+var racket_spin_delta: Vector3 = Vector3.ZERO
 var quality: TableSpec.ShotQuality = TableSpec.ShotQuality.CLEAN
 var contact_phase: ContactPhase = ContactPhase.AT_APEX
 var expected_landing_xz: Vector2 = Vector2.ZERO

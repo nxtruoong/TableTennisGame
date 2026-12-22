@@ -27,21 +27,27 @@ static func solve(request: ShotRequest) -> ShotResult:
 	var nominal_pitch: float = profile.nominal_pitch_deg(request.topspin_input)
 	var target_xz: Vector2 = StrokeProfile.resolve_target_xz(request)
 	var base_pitch: float = nominal_pitch
-	if request.auto_racket_angle:
+	var aim_yaw := 0.0
+	if request.auto_racket_angle and (target_xz.y - request.contact_position.z) * dir_z > 0.10:
 		base_pitch = _solve_auto_face_pitch(request, profile, target_xz, nominal_pitch)
+		if profile.kind == StrokeProfile.StrokeKind.DRIVE and absf(request.sidespin_input) > 0.83:
+			var hook_angles := _solve_hook_face_angles(request, profile, target_xz, base_pitch)
+			base_pitch = hook_angles.x
+			aim_yaw = hook_angles.y
 		result.assist_used = true
 	else:
 		result.assist_used = false
 
 	var timing_err_deg: Vector2 = profile.compute_timing_face_error_deg(request.timing_error, clean_window)
 	var balance_err_deg: Vector2 = StrokeProfile.compute_balance_face_noise_deg(request)
-	var extra_yaw_deg: float = timing_err_deg.x + balance_err_deg.x + request.face_angle_error_deg.x
+	var extra_yaw_deg: float = aim_yaw + timing_err_deg.x + balance_err_deg.x + request.face_angle_error_deg.x
 	var extra_pitch_deg: float = timing_err_deg.y + balance_err_deg.y + request.face_angle_error_deg.y
 
 	var strike: RacketStrike = profile.build_strike(request, base_pitch, extra_yaw_deg, extra_pitch_deg)
-	var outcome: RacketContact.Outcome = RacketContact.resolve(request.incoming_velocity, request.incoming_spin, strike)
+	var outcome: RacketContact.Outcome = RacketContact.resolve(request.incoming_velocity, request.incoming_spin, strike, request.racket_spin_impact)
 	var zero_spin_outcome: RacketContact.Outcome = RacketContact.resolve(request.incoming_velocity, Vector3.ZERO, strike)
 	var spin_delta_v: Vector3 = outcome.velocity - zero_spin_outcome.velocity
+	result.racket_spin_delta = spin_delta_v
 
 	var in_dir_z: float = (
 		signf(request.incoming_velocity.z)
@@ -81,22 +87,17 @@ static func solve(request: ShotRequest) -> ShotResult:
 	verify_state.velocity = outcome.velocity
 	verify_state.spin = outcome.spin
 	verify_state.last_hit_by = request.striker
-	var sample: Dictionary = BallPhysics.simulate_until_first_bounce(verify_state, 2.5, TableSpec.FIXED_DT)
+	var sample: Dictionary = BallPhysics.simulate_until_first_bounce(verify_state, 2.5, TableSpec.FIXED_DT, request.table_spin_impact)
 	result.expected_landing_xz = sample["landing_xz"]
 	result.net_clearance = sample["net_clearance"]
 
 	var post_state: BallState = sample["final_state"] as BallState
 	result.post_bounce_velocity = post_state.velocity
 	if sample["bounced_on_table"]:
-		var pre_v: Vector3 = sample["pre_bounce_velocity"]
-		var flat_ref_state: BallState = BallState.new()
-		flat_ref_state.position = Vector3(post_state.position.x, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.010, post_state.position.z)
-		flat_ref_state.velocity = Vector3(pre_v.x, minf(pre_v.y, -0.5), pre_v.z)
-		flat_ref_state.spin = Vector3.ZERO
-		var flat_bounce: Dictionary = BallPhysics.simulate_until_first_bounce(flat_ref_state, 0.2, TableSpec.FIXED_DT)
-		var flat_post: Vector3 = (flat_bounce["final_state"] as BallState).velocity
-		result.post_bounce_lateral_kick = post_state.velocity.x - flat_post.x
-		result.post_bounce_forward_kick = (post_state.velocity.z - flat_post.z) * dir_z
+		var impact: CollisionEvent = sample["table_event"]
+		var kick := BallPhysics.table_spin_kick(impact)
+		result.post_bounce_lateral_kick = kick.x
+		result.post_bounce_forward_kick = kick.z * dir_z
 
 	return result
 
@@ -107,7 +108,8 @@ static func solve_serve(request: ShotRequest) -> ShotResult:
 	var nominal_speed: float = clampf(request.stroke_speed, 0.15, 1.0)
 	var clamped_dist: float = clampf(request.stroke_distance, 0.0, 1.0)
 	var topspin_in: float = clampf(request.topspin_input, -1.0, 1.0)
-	var sidespin_in: float = clampf(request.sidespin_input, -1.0, 1.0)
+	var backspin_weight := smoothstep(0.35, 0.95, -topspin_in)
+	var sidespin_in: float = clampf(request.sidespin_input, -1.0, 1.0) * lerpf(1.0, 0.55, backspin_weight)
 
 	var target_x: float = clampf(request.target_xz.x, -TableSpec.HALF_WIDTH + 0.08, TableSpec.HALF_WIDTH - 0.08)
 	var target_depth: float = clampf(absf(request.target_xz.y), 0.34, TableSpec.HALF_LENGTH - 0.10)
@@ -155,7 +157,7 @@ static func solve_serve(request: ShotRequest) -> ShotResult:
 	for iter: int in range(38):
 		test_state.velocity = vel
 		var step_dt: float = TableSpec.FIXED_DT * 2.0 if iter < 6 else TableSpec.FIXED_DT
-		var sample: Dictionary = BallPhysics.simulate_serve_trajectory(test_state, 2.6, step_dt)
+		var sample: Dictionary = BallPhysics.simulate_serve_trajectory(test_state, 2.6, step_dt, request.table_spin_impact)
 		var own_bounces: int = sample["own_bounces"]
 		var hit_net: bool = sample["hit_net"]
 		var clearance: float = sample["net_clearance"]
@@ -223,6 +225,11 @@ static func solve_serve(request: ShotRequest) -> ShotResult:
 		if vel.z * dir_z < 1.35:
 			vel.z = dir_z * 1.35
 
+	if backspin_weight > 0.0:
+		test_state.velocity = vel
+		var clearance_target := lerpf(min_clearance, 0.028, backspin_weight)
+		vel = _lower_backspin_serve(test_state, target_xz, clearance_target, dir_z, request.table_spin_impact)
+
 	result.launch_velocity = vel
 	result.launch_spin = launch_spin
 	result.quality = TableSpec.ShotQuality.SWEET_SPOT if request.in_sweet_spot else TableSpec.ShotQuality.CLEAN
@@ -238,18 +245,115 @@ static func solve_serve(request: ShotRequest) -> ShotResult:
 	verify_state.spin = launch_spin
 	verify_state.last_hit_by = request.striker
 	verify_state.is_serve = true
-	var final_sample: Dictionary = BallPhysics.simulate_serve_trajectory(verify_state, 2.6, TableSpec.FIXED_DT)
+	var final_sample: Dictionary = BallPhysics.simulate_serve_trajectory(verify_state, 2.6, TableSpec.FIXED_DT, request.table_spin_impact)
 	result.expected_landing_xz = final_sample["receiver_landing_xz"]
 	result.net_clearance = final_sample["net_clearance"]
 	result.post_bounce_velocity = (final_sample["final_state"] as BallState).velocity
 	return result
 
 
+static func _lower_backspin_serve(
+	serve: BallState, target: Vector2, clearance_target: float, travel: float, table_spin_impact: float
+) -> Vector3:
+	var dt := TableSpec.FIXED_DT
+	var best_vel := serve.velocity
+	var best_score := INF
+	var sample := BallPhysics.simulate_serve_trajectory(serve, 2.6, dt, table_spin_impact)
+	for iteration in range(10):
+		if sample["own_bounces"] != 1 or sample["hit_net"] or not sample["crossed_receiver_plane"]:
+			break
+		var landing: Vector2 = sample["receiver_plane_xz"]
+		var clearance: float = sample["net_clearance"]
+		var current_err := Vector2(clearance - clearance_target, (landing.y - target.y) * travel)
+		if sample["receiver_bounced"] and clearance > 0.015:
+			var score := landing.distance_to(target) + absf(current_err.x) * 2.0
+			if score < best_score:
+				best_score = score
+				best_vel = serve.velocity
+			if score < 0.008:
+				break
+
+		# The launch height and speed both move the two bounce points.
+		# Measure their local influence so reducing clearance keeps the return depth.
+		var dy := Vector3(0.0, 0.08, 0.0)
+		var dz := Vector3(0.0, 0.0, 0.10 * travel)
+		var next_errors: Array[Vector2] = []
+		# Probe away from the net if a lower candidate is near the cord.
+		for offset: Vector3 in [dy, dz]:
+			serve.velocity += offset
+			var probe := BallPhysics.simulate_serve_trajectory(serve, 2.6, dt, table_spin_impact)
+			serve.velocity -= offset
+			if probe["own_bounces"] != 1 or probe["hit_net"] or not probe["crossed_receiver_plane"]:
+				break
+			var depth: float = (probe["receiver_plane_xz"] as Vector2).y
+			next_errors.append(Vector2(probe["net_clearance"] - clearance, (depth - landing.y) * travel))
+		if next_errors.size() != 2:
+			break
+		var determinant := next_errors[0].cross(next_errors[1])
+		if absf(determinant) < 1e-6:
+			break
+		var y_step := clampf(-current_err.cross(next_errors[1]) / determinant * dy.y, -0.60, 0.60)
+		var z_step := clampf(-next_errors[0].cross(current_err) / determinant * dz.z, -0.80, 0.80)
+		var x_step := clampf((target.x - landing.x) / maxf(sample["flight_time"], 0.25), -0.28, 0.28)
+		var correction := Vector3(x_step, y_step, z_step)
+		var prior := serve.velocity
+		for fraction: float in [1.0, 0.5, 0.25]:
+			serve.velocity = prior + correction * fraction
+			var candidate := BallPhysics.simulate_serve_trajectory(serve, 2.6, dt, table_spin_impact)
+			if candidate["own_bounces"] == 1 and not candidate["hit_net"] and candidate["crossed_receiver_plane"]:
+				sample = candidate
+				break
+			serve.velocity = prior
+		if serve.velocity == prior:
+			break
+	return best_vel
+
+
+static func _solve_hook_face_angles(
+	request: ShotRequest, profile: StrokeProfile, target: Vector2, pitch: float
+) -> Vector2:
+	var yaw := 0.0
+	var best_angles := Vector2(pitch, yaw)
+	var best_score := INF
+	var nominal_pitch := profile.nominal_pitch_deg(request.topspin_input)
+	var travel := -1.0 if request.striker == TableSpec.CourtSide.PLAYER else 1.0
+	var distance := maxf(absf(target.y - request.contact_position.z), 0.50)
+	for iteration in range(3):
+		var strike := profile.build_strike(request, pitch, yaw)
+		var impact := RacketContact.resolve(request.incoming_velocity, request.incoming_spin, strike, request.racket_spin_impact)
+		if not impact.did_contact or impact.velocity.z * travel <= 0.45:
+			break
+		var ball := BallState.new()
+		ball.position = request.contact_position
+		ball.velocity = impact.velocity
+		ball.spin = impact.spin
+		ball.last_hit_by = request.striker
+		var sample := BallPhysics.simulate_until_first_bounce(ball, 2.4, TableSpec.FIXED_DT, request.table_spin_impact)
+		if sample["hit_net"] or not sample["crossed_table_plane"]:
+			break
+		var landing: Vector2 = sample["table_plane_xz"]
+		var score := landing.distance_to(target)
+		if not sample["bounced_on_table"] or landing.y * travel <= 0.0:
+			score += 2.0
+		if score < best_score:
+			best_score = score
+			best_angles = Vector2(pitch, yaw)
+		if absf(landing.x - target.x) < 0.025:
+			break
+		var next_yaw := clampf(yaw - travel * rad_to_deg(atan2(target.x - landing.x, distance)) * 0.85, -20.0, 20.0)
+		if absf(next_yaw - yaw) < 0.2:
+			break
+		yaw = next_yaw
+		pitch = _solve_auto_face_pitch(request, profile, target, nominal_pitch, yaw)
+	return best_angles
+
+
 static func _solve_auto_face_pitch(
 	request: ShotRequest,
 	profile: StrokeProfile,
 	target_xz: Vector2,
-	nominal_pitch: float
+	nominal_pitch: float,
+	yaw: float = 0.0
 ) -> float:
 	var p_min: float = profile.pitch_search_min_deg
 	var p_max: float = profile.pitch_search_max_deg
@@ -264,7 +368,7 @@ static func _solve_auto_face_pitch(
 		var t: float = float(i) / float(_PITCH_COARSE_SAMPLES - 1)
 		var p: float = lerpf(p_min, p_max, t)
 		coarse_pitches[i] = p
-		var score: float = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, p, coarse_dt)
+		var score: float = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, p, coarse_dt, yaw)
 		if score < best_score:
 			best_score = score
 			best_idx = i
@@ -275,8 +379,8 @@ static func _solve_auto_face_pitch(
 
 	var x1: float = hi - _GOLDEN_RATIO_INV * (hi - lo)
 	var x2: float = lo + _GOLDEN_RATIO_INV * (hi - lo)
-	var f1: float = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, x1, fine_dt)
-	var f2: float = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, x2, fine_dt)
+	var f1: float = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, x1, fine_dt, yaw)
+	var f2: float = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, x2, fine_dt, yaw)
 
 	for _iter: int in range(_PITCH_REFINE_ITERS):
 		if f1 < f2:
@@ -284,13 +388,13 @@ static func _solve_auto_face_pitch(
 			x2 = x1
 			f2 = f1
 			x1 = hi - _GOLDEN_RATIO_INV * (hi - lo)
-			f1 = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, x1, fine_dt)
+			f1 = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, x1, fine_dt, yaw)
 		else:
 			lo = x1
 			x1 = x2
 			f1 = f2
 			x2 = lo + _GOLDEN_RATIO_INV * (hi - lo)
-			f2 = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, x2, fine_dt)
+			f2 = _evaluate_pitch_score(request, profile, target_xz, nominal_pitch, x2, fine_dt, yaw)
 
 	return x1 if f1 <= f2 else x2
 
@@ -301,7 +405,8 @@ static func _evaluate_pitch_score(
 	target_xz: Vector2,
 	nominal_pitch: float,
 	pitch_deg: float,
-	dt: float
+	dt: float,
+	yaw: float
 ) -> float:
 	var dir_z: float = -1.0 if request.striker == TableSpec.CourtSide.PLAYER else 1.0
 	var opp_side: TableSpec.CourtSide = (
@@ -310,8 +415,20 @@ static func _evaluate_pitch_score(
 		else TableSpec.CourtSide.PLAYER
 	)
 	var target_depth: float = absf(target_xz.y)
-	var strike: RacketStrike = profile.build_strike(request, pitch_deg)
-	var outcome: RacketContact.Outcome = RacketContact.resolve(request.incoming_velocity, request.incoming_spin, strike)
+	var strike: RacketStrike = profile.build_strike(request, pitch_deg, yaw)
+	# Partial spin compensation during pitch selection only. Actual impact uses the full spin.
+	var read_spin := request.incoming_spin
+	var heavy := smoothstep(70.0, 240.0, absf(read_spin.x))
+	match profile.kind:
+		StrokeProfile.StrokeKind.FLAT_HIT:
+			read_spin.x *= 1.0 - 0.28 * heavy
+		StrokeProfile.StrokeKind.PUSH:
+			if read_spin.x * dir_z < 0.0:
+				read_spin.x *= 1.0 - 0.15 * heavy
+		StrokeProfile.StrokeKind.DRIVE:
+			var brush := clampf(request.topspin_input / 0.75, 0.0, 1.0)
+			read_spin.x *= 1.0 - 0.20 * heavy * (1.0 - brush)
+	var outcome: RacketContact.Outcome = RacketContact.resolve(request.incoming_velocity, read_spin, strike, request.racket_spin_impact)
 	if not outcome.did_contact or outcome.velocity.z * dir_z <= 0.45:
 		return 1000.0 + absf(pitch_deg - nominal_pitch)
 
@@ -320,18 +437,35 @@ static func _evaluate_pitch_score(
 	probe.velocity = outcome.velocity
 	probe.spin = outcome.spin
 	probe.last_hit_by = request.striker
-	var fl: Dictionary = BallPhysics.simulate_until_first_bounce(probe, 2.4, dt)
+	var fl: Dictionary = BallPhysics.simulate_until_first_bounce(probe, 2.4, dt, request.table_spin_impact)
 
 	var hit_net: bool = bool(fl["hit_net"])
 	var clearance: float = float(fl["net_clearance"])
 	var bounced: bool = bool(fl["bounced_on_table"])
 	var bounced_side: TableSpec.CourtSide = fl["bounced_side"]
-	var min_clr: float = profile.min_net_clearance
+	var min_clr: float = minf(profile.min_net_clearance, profile.preferred_net_clearance(request))
+
+	var arc_penalty: float = maxf(0.0, clearance - 0.30) * 0.45
+	if profile.kind == StrokeProfile.StrokeKind.CHOP:
+		var travel_depth := absf(request.contact_position.z) + target_depth
+		var height := request.contact_position.y - TableSpec.TABLE_HEIGHT - TableSpec.BALL_RADIUS
+		var line_clearance := height * target_depth / travel_depth - TableSpec.NET_HEIGHT
+		var safe_clearance := maxf(0.08, line_clearance + 0.055)
+		var safe_apex := maxf(request.contact_position.y, TableSpec.NET_TOP_Y + TableSpec.BALL_RADIUS + 0.08)
+		var excess_rise := maxf(0.0, float(fl["apex_y"]) - safe_apex - 0.08)
+		# A chop that balloons is a poor candidate even when its first bounce is legal.
+		if excess_rise > 0.35:
+			return 200.0 + excess_rise * 10.0
+		arc_penalty += maxf(0.0, clearance - safe_clearance) * 2.5 + excess_rise * 3.0
 
 	if not hit_net and clearance >= min_clr and bounced and bounced_side == opp_side:
 		var land_xz: Vector2 = fl["landing_xz"] as Vector2
 		var depth_err: float = absf(absf(land_xz.y) - target_depth)
-		var arc_penalty: float = maxf(0.0, clearance - 0.30) * 0.45
+		if profile.kind == StrokeProfile.StrokeKind.DRIVE and profile.drive_arc_strength(request) > 0.0:
+			var preferred := profile.preferred_net_clearance(request)
+			arc_penalty += maxf(0.0, preferred - clearance) * 2.5
+		elif profile.kind == StrokeProfile.StrokeKind.PUSH:
+			arc_penalty += maxf(0.0, clearance - 0.045) * smoothstep(0.35, 1.0, -request.topspin_input)
 		return depth_err + arc_penalty + absf(pitch_deg - nominal_pitch) * 0.0015
 
 	if not hit_net and clearance >= min_clr:
@@ -341,7 +475,8 @@ static func _evaluate_pitch_score(
 			else fl["landing_xz"] as Vector2
 		)
 		var depth_signed: float = plane_xz.y * dir_z
-		return 10.0 + absf(depth_signed - target_depth) + absf(pitch_deg - nominal_pitch) * 0.002
+		var chop_penalty := arc_penalty if profile.kind == StrokeProfile.StrokeKind.CHOP else 0.0
+		return 10.0 + absf(depth_signed - target_depth) + chop_penalty + absf(pitch_deg - nominal_pitch) * 0.002
 
 	var clr_deficit: float = (min_clr - clearance) if clearance > -10.0 else 3.0
 	return 100.0 + maxf(0.0, clr_deficit) * 10.0 + absf(pitch_deg - nominal_pitch) * 0.01

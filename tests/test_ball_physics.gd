@@ -19,15 +19,25 @@ func run_all() -> void:
 	_run_case("racket_contact_restitution_and_swing_speed", _test_racket_contact_restitution_and_swing_speed)
 	_run_case("racket_contact_incoming_spin_and_rubbers", _test_racket_contact_incoming_spin_and_rubbers)
 	_run_case("stroke_profile_kinematics_and_errors", _test_stroke_profile_kinematics_and_errors)
+	_run_case("adjustable_spin_impact", _test_adjustable_spin_impact)
 	_run_case("spin_coupled_bounce_friction", _test_spin_coupled_bounce_friction)
 	_run_case("swept_table_bounce_35ms_and_floor", _test_swept_table_bounce_35ms_and_floor)
 	_run_case("net_mesh_and_net_cord", _test_net_mesh_and_net_cord)
 	_run_case("shot_solver_assist_on_vs_off_height_and_determinism", _test_shot_solver_assist_on_vs_off_height_and_determinism)
 	_run_case("shot_solver_short_vs_long_push", _test_shot_solver_short_vs_long_push)
+	_run_case("low_chop_with_variable_backspin", _test_low_chop)
+	_run_case("low_chop_against_amplified_topspin", _test_chop_against_amplified_topspin)
+	_run_case("held_shot_depth_and_brush", _test_held_shot)
+	_run_case("heavy_spin_trajectory_profiles", _test_heavy_spin_trajectory_profiles)
 	_run_case("shot_solver_sweet_spot_bonus", _test_shot_solver_sweet_spot_bonus)
 	_run_case("shot_solver_ball_speed_mult_scaling", _test_shot_solver_ball_speed_mult_scaling)
 	_run_case("shot_solver_error_physics_and_smash", _test_shot_solver_error_physics_and_smash)
 	_run_case("fast_topspin_vs_flat_vs_backspin_bounce", _test_fast_topspin_vs_flat_vs_backspin_bounce)
+	_run_case("moderate_spin_table_kick", _test_moderate_spin_table_kick)
+	_run_case("plastic_ball_rebound_examples", _test_plastic_bounces)
+	_run_case("high_speed_lift_valley", _test_lift_valley)
+	_run_case("prepared_spin_return", _test_preparation)
+	_run_case("assisted_block_vs_brush", _test_assisted_block_vs_brush)
 	_run_case("corkscrew_sidespin_table_bounce_kick", _test_corkscrew_sidespin_table_bounce_kick)
 	_run_case("ghost_ball_heavy_short_backspin_check", _test_ghost_ball_heavy_short_backspin_check)
 	_run_case("racket_incoming_sidespin_deflection_and_counter", _test_racket_incoming_sidespin_deflection_and_counter)
@@ -71,6 +81,126 @@ func _make_ball(pos: Vector3, vel: Vector3, spin: Vector3 = Vector3.ZERO) -> Bal
 	s.spin = spin
 	s.last_hit_by = TableSpec.CourtSide.PLAYER
 	return s
+
+
+func _test_heavy_spin_trajectory_profiles() -> bool:
+	var target := Vector2(0, -0.95)
+	var light_drive := StrokeGestureSolver.held_shot(TableSpec.Stance.FOREHAND, Vector2.RIGHT, 0.0, target)
+	var drive := StrokeGestureSolver.held_shot(TableSpec.Stance.FOREHAND, Vector2.RIGHT, 1.0, target)
+	for req: ShotRequest in [light_drive, drive]:
+		req.contact_position = Vector3(0, 0.98, 1.20)
+		req.incoming_velocity = Vector3(0, -0.3, 7)
+		req.ball_speed_mult = GameConfig.new().ball_speed_mult_for_request(req)
+	var light_loop := ShotSolver.solve(light_drive)
+	var heavy_loop := ShotSolver.solve(drive)
+	_assert_true(heavy_loop.net_clearance > light_loop.net_clearance + 0.045 and
+		heavy_loop.launch_spin.length() > light_loop.launch_spin.length(),
+		"Heavy topspin should clear higher with more spin")
+	_assert_true(heavy_loop.expected_landing_xz.distance_to(drive.target_xz) < 0.06,
+		"Higher topspin arc should land on target")
+
+	var light_side := StrokeGestureSolver.held_shot(TableSpec.Stance.FOREHAND, Vector2.DOWN, 0.0, target)
+	var heavy_side := StrokeGestureSolver.held_shot(TableSpec.Stance.FOREHAND, Vector2.DOWN, 1.0, target)
+	for req: ShotRequest in [light_side, heavy_side]:
+		req.contact_position = drive.contact_position
+		req.incoming_velocity = drive.incoming_velocity
+		req.ball_speed_mult = GameConfig.new().ball_speed_mult_for_request(req)
+	var light_hook := ShotSolver.solve(light_side)
+	var heavy_hook := ShotSolver.solve(heavy_side)
+	_assert_true(_lateral_curve(heavy_side, heavy_hook) > _lateral_curve(light_side, light_hook) + 0.03,
+		"Heavy sidespin should bend farther off the start-to-landing line")
+	_assert_true(heavy_hook.net_clearance > light_hook.net_clearance + 0.02 and
+		heavy_hook.expected_landing_xz.distance_to(drive.target_xz) < 0.08,
+		"Wider sidespin arc should clear higher and keep the aim")
+
+	var cut := ShotRequest.new()
+	cut.mode = TableSpec.ShotMode.PUSH
+	cut.contact_position = Vector3(0, 0.94, 1.05)
+	cut.incoming_velocity = Vector3(0, -0.35, 5.2)
+	cut.stroke_speed = 0.78
+	cut.stroke_distance = 0.60
+	cut.topspin_input = -0.28
+	var light_push := ShotSolver.solve(cut)
+	cut.topspin_input = -1.0
+	var heavy_push := ShotSolver.solve(cut)
+	_assert_true(heavy_push.net_clearance > 0.02 and heavy_push.net_clearance < light_push.net_clearance - 0.035 and
+		heavy_push.expected_landing_xz.distance_to(light_push.expected_landing_xz) < 0.03,
+		"Heavier push should pass lower while keeping push depth")
+
+	cut.contact_position = Vector3(0.18, 1.01, 1.60)
+	cut.target_xz = Vector2(-0.20, -0.48)
+	cut.stroke_speed = 0.70
+	cut.stroke_distance = (0.48 - 0.42) / 0.76
+	cut.topspin_input = -0.28
+	var light_serve := ShotSolver.solve_serve(cut)
+	cut.topspin_input = -1.0
+	var heavy_serve := ShotSolver.solve_serve(cut)
+	var ball := _make_ball(cut.contact_position, heavy_serve.launch_velocity, heavy_serve.launch_spin)
+	ball.is_serve = true
+	var serve_flight := BallPhysics.simulate_serve_trajectory(ball)
+	_assert_true(serve_flight["own_bounces"] == 1 and serve_flight["receiver_bounced"] and not serve_flight["hit_net"],
+		"Heavy backspin serve must have both legal bounces")
+	_assert_true(heavy_serve.net_clearance > 0.02 and heavy_serve.net_clearance < light_serve.net_clearance - 0.06 and
+		heavy_serve.expected_landing_xz.distance_to(cut.target_xz) < 0.04,
+		"Heavy backspin serve should pass low and preserve placement")
+	return true
+
+
+func _lateral_curve(req: ShotRequest, shot: ShotResult) -> float:
+	var ball := _make_ball(req.contact_position, shot.launch_velocity, shot.launch_spin)
+	var start := Vector2(ball.position.x, ball.position.z)
+	var chord := (shot.expected_landing_xz - start).normalized()
+	var max_curve := 0.0
+	for frame in range(200):
+		var step := BallPhysics.step(ball)
+		if not step.events.is_empty():
+			break
+		ball = step.state
+		var xz := Vector2(ball.position.x, ball.position.z)
+		max_curve = maxf(max_curve, absf((xz - start).cross(chord)))
+	return max_curve
+
+
+func _test_adjustable_spin_impact() -> bool:
+	var ball := _make_ball(Vector3(0, 0.781, -0.6), Vector3(0, -2.5, -8), Vector3(-400, 0, 180))
+	var off := BallPhysics.step(ball, TableSpec.FIXED_DT, 0.0)
+	var base := BallPhysics.step(ball, TableSpec.FIXED_DT, 1.0)
+	var strong := BallPhysics.step(ball, TableSpec.FIXED_DT, 2.5)
+	_assert_true(off.events.size() == 1 and strong.events.size() == 1 and base.events.size() == 1,
+		"All settings should bounce once")
+	if off.events.size() != 1 or strong.events.size() != 1 or base.events.size() != 1:
+		return true
+	var base_kick := BallPhysics.table_spin_kick(base.events[0])
+	var strong_kick := BallPhysics.table_spin_kick(strong.events[0])
+	_assert_true(BallPhysics.table_spin_kick(off.events[0]).length() < 0.001, "Table gain at zero ignores incoming spin at contact")
+	_assert_true(base_kick.length() > 0.1 and strong_kick.length() > base_kick.length() * 2.0,
+		"High table gain strengthens the rebound change")
+	_assert_true(off.state.spin.length() > 100.0, "A spin-independent bounce preserves rotation in flight")
+
+	var strike := RacketStrike.from_rubber(Vector3(0, 0.15, -1).normalized(), Vector3(0, 1, -2), Vector3.ZERO,
+		RubberProfile.create(RubberProfile.Archetype.ALL_ROUND))
+	var incoming := Vector3(0, -0.2, 6)
+	var spin := Vector3(-200, 260, 0)
+	var flat_hit := RacketContact.resolve(incoming, Vector3.ZERO, strike)
+	var no_spin_hit := RacketContact.resolve(incoming, spin, strike, 0.0)
+	var normal_hit := RacketContact.resolve(incoming, spin, strike, 1.0)
+	var boosted_hit := RacketContact.resolve(incoming, spin, strike, 2.5)
+	_assert_true(no_spin_hit.velocity.is_equal_approx(flat_hit.velocity), "Racket gain at zero ignores incoming spin")
+	var base_delta := normal_hit.velocity.distance_to(flat_hit.velocity)
+	_assert_true(base_delta > 0.1 and boosted_hit.velocity.distance_to(flat_hit.velocity) > 2 * base_delta,
+		"Racket spin gain strengthens the deflection")
+	var req := ShotRequest.new()
+	req.mode = TableSpec.ShotMode.FLAT_HIT
+	req.auto_racket_angle = false
+	req.incoming_velocity = incoming
+	req.incoming_spin = spin
+	req.racket_spin_impact = 0.0
+	var no_reaction := ShotSolver.solve(req)
+	req.racket_spin_impact = 2.5
+	var strong_reaction := ShotSolver.solve(req)
+	_assert_true(no_reaction.racket_spin_delta.length() < 0.001 and strong_reaction.racket_spin_delta.length() > 0.1,
+		"Shot solver must apply the configured spin impact to racket deflection")
+	return true
 
 
 func _test_determinism_and_immutability() -> bool:
@@ -561,6 +691,78 @@ func _test_shot_solver_assist_on_vs_off_height_and_determinism() -> bool:
 	return true
 
 
+func _test_low_chop() -> bool:
+	var req := ShotRequest.new()
+	req.mode = TableSpec.ShotMode.CHOP
+	req.incoming_spin = TableSpec.spin_for_travel_direction(260.0, 0.0, 1.0)
+	req.target_xz = Vector2(0.0, -0.95)
+	req.stroke_speed = 0.72
+	for sample: Vector3 in [Vector3(0.82, 1.85, -1.3), Vector3(0.98, 1.45, 0.0), Vector3(1.18, 1.25, 0.25)]:
+		req.contact_position = Vector3(0.0, sample.x, sample.y)
+		req.incoming_velocity = Vector3(0.0, sample.z, 9.0)
+		req.topspin_input = 0.0
+		var neutral := ShotSolver.solve(req)
+		req.topspin_input = -1.0
+		var cut := ShotSolver.solve(req)
+		_assert_true(cut.net_clearance > 0.0 and cut.net_clearance < 0.20,
+			"Chop at %.2f m cleared net by %.3f m" % [sample.x, cut.net_clearance])
+		_assert_true(absf(cut.expected_landing_xz.y + 0.95) < 0.20,
+			"Chop missed depth at %.2f m, landing %s" % [sample.x, cut.expected_landing_xz])
+		_assert_true(TableSpec.topspin_along_travel(cut.launch_spin, -1.0) < minf(0.0, TableSpec.topspin_along_travel(neutral.launch_spin, -1.0)) - 20.0,
+			"Backspin chord must add cut at %.2f m" % sample.x)
+	return true
+
+
+func _test_chop_against_amplified_topspin() -> bool:
+	var target := Vector2(0, -0.95)
+	var req := StrokeGestureSolver.held_shot(TableSpec.Stance.FOREHAND, Vector2.LEFT, 0.96, target)
+	req.racket_spin_impact = 2.0
+	req.table_spin_impact = 2.5
+	req.ball_speed_mult = GameConfig.shot_speed_scale_for_level(6)
+	for height: float in [0.86, 1.04, 1.30, 1.50]:
+		req.contact_position = Vector3(0, height, 1.35)
+		req.incoming_velocity = Vector3(0, -0.5, 13)
+		req.incoming_spin = TableSpec.spin_for_travel_direction(700.0, 0.0, 1.0)
+		var shot := ShotSolver.solve(req)
+		var ball := _make_ball(req.contact_position, shot.launch_velocity, shot.launch_spin)
+		var flight := BallPhysics.simulate_until_first_bounce(ball, 2.5, TableSpec.FIXED_DT, req.table_spin_impact)
+		_assert_true(flight["bounced_side"] == TableSpec.CourtSide.OPPONENT and not flight["hit_net"]
+			and shot.expected_landing_xz.distance_to(target) < 0.16,
+			"Strong incoming topspin should yield a legal chop near the target at %.2f m" % height)
+		_assert_true(flight["apex_y"] < maxf(1.05, height) + 0.12,
+			"Chop must not balloon above its contact point at %.2f m" % height)
+		_assert_true(TableSpec.topspin_along_travel(shot.launch_spin, -1.0) < -300.0,
+			"Low chop against topspin should keep strong backspin")
+	return true
+
+
+func _test_held_shot() -> bool:
+	for chord: Vector2 in [Vector2.LEFT, Vector2.RIGHT, Vector2.UP, Vector2.DOWN, Vector2(-1, 1)]:
+		var previous := 0.0
+		for charge: float in [0.0, 0.5, 1.0]:
+			var req := StrokeGestureSolver.held_shot(TableSpec.Stance.FOREHAND, chord, charge, Vector2(0, -0.95))
+			req.contact_position = Vector3(0, 0.98, 1.2)
+			req.incoming_velocity = Vector3(0, -0.3, 7)
+			req.ball_speed_mult = GameConfig.new().ball_speed_mult_for_request(req)
+			var shot := ShotSolver.solve(req)
+			var spin := -Vector2(shot.launch_spin.x, shot.launch_spin.y).dot(chord.normalized())
+			_assert_true(spin > previous, "Longer hold should increase spin along %s" % chord)
+			previous = spin
+			if chord == Vector2.LEFT:
+				_assert_true(shot.net_clearance > 0 and absf(shot.expected_landing_xz.y + 0.95) < 0.10,
+					"Chop charge must preserve depth")
+	for aim_depth: float in [0.4, 0.8, 1.18]:
+		for charge: float in [0.0, 0.5, 1.0]:
+			var req := StrokeGestureSolver.held_shot(TableSpec.Stance.PUSH, Vector2.LEFT, charge, Vector2(0, -aim_depth))
+			req.contact_position = Vector3(0, 0.92, 0.95)
+			req.incoming_velocity = Vector3(0, -0.35, 5.2)
+			req.incoming_spin = TableSpec.spin_for_travel_direction(-180.0, 0.0, 1.0)
+			var shot := ShotSolver.solve(req)
+			_assert_true(shot.net_clearance > 0 and absf(-shot.expected_landing_xz.y - aim_depth) < 0.12,
+				"Push at charge %.1f must land near %.2f m, got %s" % [charge, aim_depth, shot.expected_landing_xz])
+	return true
+
+
 func _test_shot_solver_short_vs_long_push() -> bool:
 	var short_req: ShotRequest = ShotRequest.new()
 	short_req.striker = TableSpec.CourtSide.PLAYER
@@ -692,7 +894,6 @@ func _test_shot_solver_sweet_spot_bonus() -> bool:
 
 
 func _test_shot_solver_ball_speed_mult_scaling() -> bool:
-	var cfg: GameConfig = GameConfig.new()
 	var calm_top_req: ShotRequest = ShotRequest.new()
 	calm_top_req.contact_position = Vector3(0.0, 0.98, 1.15)
 	calm_top_req.incoming_velocity = Vector3(0.0, -0.2, 7.0)
@@ -701,7 +902,7 @@ func _test_shot_solver_ball_speed_mult_scaling() -> bool:
 	calm_top_req.topspin_input = 0.90
 	calm_top_req.stroke_speed = 0.72
 	calm_top_req.in_sweet_spot = true
-	calm_top_req.ball_speed_mult = cfg.ball_speed_mult_for_request(calm_top_req, false)
+	calm_top_req.ball_speed_mult = GameConfig.shot_speed_scale_for_level(4)
 
 	var fast_top_req: ShotRequest = ShotRequest.new()
 	fast_top_req.contact_position = calm_top_req.contact_position
@@ -728,9 +929,9 @@ func _test_shot_solver_ball_speed_mult_scaling() -> bool:
 	var fast_res: ShotResult = ShotSolver.solve(fast_top_req)
 
 	_assert_true(slow_res.launch_velocity.length() < calm_res.launch_velocity.length() - 1.0,
-		"Level 1 ball_speed_mult must launch slower than default calm Topspin (slow=%.2f, calm=%.2f)" % [slow_res.launch_velocity.length(), calm_res.launch_velocity.length()])
+		"Level 1 topspin must launch slower than Level 4 (slow=%.2f, calm=%.2f)" % [slow_res.launch_velocity.length(), calm_res.launch_velocity.length()])
 	_assert_true(calm_res.launch_velocity.length() < fast_res.launch_velocity.length() - 2.0,
-		"Default calm Topspin must launch noticeably slower than Level 10 Topspin (calm=%.2f, fast=%.2f)" % [calm_res.launch_velocity.length(), fast_res.launch_velocity.length()])
+		"Level 4 topspin must launch noticeably slower than Level 10 (calm=%.2f, fast=%.2f)" % [calm_res.launch_velocity.length(), fast_res.launch_velocity.length()])
 
 	for label_req: Dictionary in [
 		{"name": "slow_top", "req": slow_top_req, "res": slow_res},
@@ -929,6 +1130,91 @@ func _test_shot_solver_error_physics_and_smash() -> bool:
 	return true
 
 
+func _test_plastic_bounces() -> bool:
+	# Inaba et al. (2017), Fig. 3. Input speeds, spin in rps, predicted output speeds in km/h.
+	for case in [[21, 8, -60, 16.3, 7.7], [77, 28, 60, 61.2, 23.5], [42, 24, 100, 43.4, 20.7], [42, 24, 170, 51.9, 20.7]]:
+		var ball := _make_ball(Vector3(0, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS, -0.5),
+			Vector3(0, -case[1], -case[0]) / 3.6, TableSpec.spin_for_travel_direction(case[2] * TAU, 0, -1))
+		var out := BallPhysics.step(ball).events[0].table_velocity_out * 3.6
+		_assert_true(absf(-out.z - case[3]) < 0.65 and absf(out.y - case[4]) < 0.35,
+			"Unexpected rebound for %s, got %s km/h" % [case, out])
+	return true
+
+
+func _test_lift_valley() -> bool:
+	var velocity := Vector3(0, 0, -33.75)
+	var omega := velocity.length() / TableSpec.BALL_RADIUS
+	var mid := BallPhysics.aerodynamic_acceleration(velocity, Vector3(0.5 * omega, 0, 0))
+	for ratio: float in [0.3, 0.7]:
+		var other := BallPhysics.aerodynamic_acceleration(velocity, Vector3(ratio * omega, 0, 0))
+		_assert_true(mid.y > 0 and mid.y < 0.15 * other.y, "Fast ball lift must dip around SP 0.5")
+	return true
+
+
+func _test_preparation() -> bool:
+	var req := ShotRequest.new()
+	req.incoming_velocity = Vector3(0, 0, 7)
+	req.incoming_spin = TableSpec.spin_for_travel_direction(240, 0, 1)
+	req.contact_position = Vector3(0, 0.98, 1.2)
+	req.topspin_input = 0.9
+	req.stroke_speed = 0.55
+	req.timing_error = 0.18
+	var rushed := ShotSolver.solve(req)
+	req.preparation = 1.0
+	var ready := ShotSolver.solve(req)
+	_assert_true(rushed.quality == TableSpec.ShotQuality.LATE and ready.quality == TableSpec.ShotQuality.CLEAN,
+		"Preparing a matching topspin stroke should widen the timing window")
+	req.incoming_spin = -req.incoming_spin
+	_assert_true(ShotSolver.solve(req).quality == TableSpec.ShotQuality.LATE, "Different spin should retain its timing requirement")
+	req.incoming_spin = -req.incoming_spin
+	req.timing_error = 0.0
+	var prepared := ShotSolver.solve(req)
+	req.preparation = 0.0
+	var quick := ShotSolver.solve(req)
+	_assert_true(prepared.launch_spin.length() > quick.launch_spin.length() and prepared.launch_velocity.length() > quick.launch_velocity.length(),
+		"At equal clean timing, preparation should add drive spin and pace")
+	return true
+
+
+func _test_moderate_spin_table_kick() -> bool:
+	for direction: float in [-1.0, 1.0]:
+		for rate: float in [-200.0, 0.0, 200.0]:
+			var ball := _make_ball(Vector3(0, 0.781, 0.5 * direction), Vector3(0, -2.5, 8 * direction),
+				TableSpec.spin_for_travel_direction(rate, 0, direction))
+			var step := BallPhysics.step(ball)
+			var kick := BallPhysics.table_spin_kick(step.events[0])
+			if rate == 0.0:
+				_assert_true(kick.is_zero_approx(), "Normal table friction must not register as a spin kick")
+			else:
+				_assert_true(kick.z * direction * signf(rate) > 0.35, "Moderate spin must visibly affect pace on either half")
+				_assert_true(kick.y * signf(rate) < 0.0, "Topspin should skid lower and backspin bounce higher")
+	return true
+
+
+func _test_assisted_block_vs_brush() -> bool:
+	var req := ShotRequest.new()
+	req.mode = TableSpec.ShotMode.FLAT_HIT
+	req.contact_position = Vector3(0, 0.98, 1.2)
+	req.incoming_velocity = Vector3(0, -0.3, 7)
+	req.target_xz = Vector2(0, -0.95)
+	var dead := ShotSolver.solve(req)
+	_assert_true(dead.net_clearance > 0 and -dead.expected_landing_xz.y > 0.0 and -dead.expected_landing_xz.y < TableSpec.HALF_LENGTH,
+		"A compact flat counter should land against a dead ball")
+	for rate: float in [-250.0, 250.0]:
+		req.incoming_spin = TableSpec.spin_for_travel_direction(rate, 0, 1)
+		req.mode = TableSpec.ShotMode.FLAT_HIT
+		req.topspin_input = 0
+		var block := ShotSolver.solve(req)
+		_assert_true((block.launch_velocity.y - dead.launch_velocity.y) * signf(rate) > 0.4,
+			"Auto pitch must still let incoming spin lift or drop a block")
+		req.mode = TableSpec.ShotMode.DRIVE
+		req.topspin_input = 0.9
+		var drive := ShotSolver.solve(req)
+		_assert_true(drive.net_clearance > 0 and -drive.expected_landing_xz.y > 0.0 and -drive.expected_landing_xz.y < TableSpec.HALF_LENGTH,
+			"An active topspin brush should handle the same incoming spin")
+	return true
+
+
 func _test_fast_topspin_vs_flat_vs_backspin_bounce() -> bool:
 	var pos: Vector3 = Vector3(0.0, TableSpec.TABLE_HEIGHT + TableSpec.BALL_RADIUS + 0.02, -0.5)
 	var vel: Vector3 = Vector3(0.0, -3.8, -12.0)
@@ -974,8 +1260,17 @@ func _test_corkscrew_sidespin_table_bounce_kick() -> bool:
 		"Sidespin Drive must impart strong physical sidespin (got %.1f)" % TableSpec.sidespin_right_rate(res.launch_spin))
 	_assert_true(TableSpec.corkscrew_right_rate(res.launch_spin) > 40.0,
 		"Cross-court sidespin Drive must naturally impart positive corkscrew spin (got %.1f)" % TableSpec.corkscrew_right_rate(res.launch_spin))
-	_assert_true(res.post_bounce_lateral_kick > 0.08,
-		"ShotResult must report positive lateral table kick on cross-court right sidespin Drive (got %.3f)" % res.post_bounce_lateral_kick)
+	# Isolate corkscrew at the same impact. A diagonal drive also loses lateral speed to friction.
+	var flight := BallPhysics.simulate_until_first_bounce(_make_ball(req.contact_position, res.launch_velocity, res.launch_spin))
+	var event: CollisionEvent = flight["table_event"]
+	var impact_spin: Vector3 = event.table_spin_in
+	impact_spin.z = 0.0
+	var no_hook := _make_ball(event.position, event.table_velocity_in, impact_spin)
+	var reference := BallPhysics.step(no_hook).events[0]
+	_assert_true(event.table_velocity_out.x > reference.table_velocity_out.x + 0.08,
+		"Right corkscrew must push the rebound right relative to the same drive without corkscrew")
+	_assert_true(is_equal_approx(res.post_bounce_lateral_kick, BallPhysics.table_spin_kick(event).x),
+		"The HUD must report the combined spin effect relative to a spinless impact")
 	return true
 
 
@@ -1374,6 +1669,7 @@ func _test_contact_phase_physics() -> bool:
 
 func _test_early_rise_strict_timing_window() -> bool:
 	var cfg: GameConfig = GameConfig.new()
+	cfg.set_timing_strictness_level(6)
 	var apex_req: ShotRequest = ShotRequest.new()
 	apex_req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.24, 1.12)
 	apex_req.target_xz = Vector2(0.0, -1.00)

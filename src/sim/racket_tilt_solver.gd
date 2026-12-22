@@ -52,7 +52,7 @@ static func is_looping_action(action_name: StringName) -> bool:
 static func contact_time_for_action(action_name: StringName) -> float:
 	match action_name:
 		&"fh_drive_topspin":
-			return 13.0 / 30.0
+			return 18.0 / 30.0
 		&"bh_drive_topspin":
 			return 12.0 / 30.0
 		&"fh_sidespin_right":

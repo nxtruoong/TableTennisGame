@@ -3,6 +3,8 @@ extends Node3D
 
 const _RIG_SCENE: PackedScene = preload("res://assets/characters/player_rigged.glb")
 const _RETURN_TO_IDLE_BLEND: float = 0.18
+const _FOREHAND_LOAD: StringName = &"preparation/forehand"
+const _FOREHAND_LOAD_END: float = 11.0 / 30.0
 
 var _initialized: bool = false
 var _rig_instance: Node3D = null
@@ -46,6 +48,9 @@ func _ensure_initialized() -> void:
 	_configure_animation_loops()
 
 	if _animation_player != null:
+		var preparation := AnimationLibrary.new()
+		preparation.add_animation(&"forehand", _animation_player.get_animation(&"fh_drive_topspin"))
+		_animation_player.add_animation_library(&"preparation", preparation)
 		_animation_player.animation_finished.connect(_on_animation_finished)
 		play_action(&"idle_ready", 0.0, false)
 
@@ -97,7 +102,10 @@ func play_action(
 		_tilt_modifier.clear_contact_pose()
 	if _tilt_modifier != null:
 		_tilt_modifier.invalidate_cached_racket_pose()
-	_animation_player.play(action_name, maxf(blend_time, 0.0))
+	if action_name == _FOREHAND_LOAD:
+		_animation_player.play_section(action_name, 0.0, _FOREHAND_LOAD_END, blend_time, 1.5)
+	else:
+		_animation_player.play(action_name, maxf(blend_time, 0.0))
 	if should_restart:
 		_animation_player.seek(0.0, true)
 	if lock_duration > 0.0:
@@ -129,7 +137,8 @@ func play_shot(req: ShotRequest, res: ShotResult, is_backhand: bool = false) -> 
 		_tilt_modifier.blend_mode = RacketTiltModifier.BlendMode.ADDITIVE
 		_tilt_modifier.override_weight = 1.0
 		_tilt_modifier.target_tilt_degrees = delta_deg
-	play_action(action_name, 0.10, false)
+	var prepared := _current_action == _FOREHAND_LOAD and action_name == &"fh_drive_topspin"
+	play_action(action_name, 0.045 if prepared else 0.10, false)
 	var anim: Animation = (
 		_animation_player.get_animation(action_name)
 		if (_animation_player != null and _animation_player.has_animation(action_name))
@@ -142,7 +151,10 @@ func play_shot(req: ShotRequest, res: ShotResult, is_backhand: bool = false) -> 
 			_animation_player.seek(seek_t, true)
 	if _tilt_modifier != null:
 		if res != null and res.face_normal.length_squared() > 0.5:
-			_tilt_modifier.trigger_contact_pose(res.contact_point, res.face_normal, is_backhand)
+			if action_name == &"fh_drive_topspin":
+				_tilt_modifier.trigger_contact_pose(res.contact_point, res.face_normal, false, 0.012, 0.105)
+			else:
+				_tilt_modifier.trigger_contact_pose(res.contact_point, res.face_normal, is_backhand)
 			_tilt_modifier.apply_contact_pose_immediate()
 		else:
 			_tilt_modifier.clear_contact_pose()
@@ -179,12 +191,15 @@ func play_whiff_swing(
 		_tilt_modifier.blend_mode = RacketTiltModifier.BlendMode.ADDITIVE
 		_tilt_modifier.override_weight = 1.0
 		_tilt_modifier.target_tilt_degrees = delta_deg
+	var prepared := _current_action == _FOREHAND_LOAD and action_name == &"fh_drive_topspin"
 	play_action(action_name, 0.08, false)
+	if prepared:
+		_animation_player.seek(_FOREHAND_LOAD_END, true)
 	_stroke_lock_timer = 0.28
 	return action_name
 
 
-func sync_footwork(fw_state: PlayerFootworkState, dt: float) -> void:
+func sync_footwork(fw_state: PlayerFootworkState, dt: float, preparing_topspin: bool = false) -> void:
 	_ensure_initialized()
 	_stroke_lock_timer = maxf(0.0, _stroke_lock_timer - maxf(dt, 0.0))
 
@@ -207,6 +222,8 @@ func sync_footwork(fw_state: PlayerFootworkState, dt: float) -> void:
 		return
 
 	var desired: StringName = fw_state.recommended_action
+	if preparing_topspin and desired == &"aim_lock" and fw_state.stance == TableSpec.Stance.FOREHAND:
+		desired = _FOREHAND_LOAD
 	if desired != _current_action:
 		var blend_s: float = 0.08 if urgent_footwork else 0.12
 		play_action(desired, blend_s, false)
@@ -346,7 +363,7 @@ func get_current_tilt_degrees() -> Vector3:
 
 
 func _on_animation_finished(anim_name: StringName) -> void:
-	if _animation_player == null:
+	if _animation_player == null or anim_name == _FOREHAND_LOAD:
 		return
 	if _hold_loop_override and anim_name == _current_action:
 		_animation_player.play(_current_action, 0.08)

@@ -16,8 +16,9 @@ func run_all() -> void:
 	_run_case("full_ai_vs_ai_multi_point_rally_stress_test", _test_full_ai_vs_ai_stress)
 	_run_case("rally_replay_buffer_records_interpolates_and_caps_ring", _test_rally_replay_buffer)
 	_run_case("ai_archetypes_chopper_smasher_and_open_corner_targeting", _test_ai_archetypes_and_targeting)
+	_run_case("ai_varies_shots_on_repeat_feeds", _test_ai_varies_shots_on_repeat_feeds)
 	_run_case("rally_stats_tracks_speed_spin_and_sweet_spot", _test_rally_stats)
-	_run_case("stroke_gesture_solver_swipes_chops_and_sidespin", _test_stroke_gesture_solver)
+	_run_case("held_spin_chords_and_stances", _test_stroke_gesture_solver)
 	_run_case("drill_manager_falkenberg_lob_and_medal_ratings", _test_drill_manager)
 	_run_case("rally_rules_best_of_5_game_progression_and_server_alternation", _test_best_of_5_sets)
 
@@ -111,7 +112,7 @@ func _test_ai_opponent_intercepts_and_returns_player_drive() -> bool:
 		ai = PlayerFootworkSim.step(ai, dec["footwork_input"], dt)
 		if dec["should_strike"]:
 			var ai_req: ShotRequest = dec["shot_request"]
-			return_res = ShotSolver.solve(ai_req)
+			return_res = AiOpponentSim.solve_return(ai_req, 0.80)
 			ai = PlayerFootworkSim.apply_contact_result(ai, dec["reach_eval"])
 			ball.velocity = return_res.launch_velocity
 			ball.spin = return_res.launch_spin
@@ -131,7 +132,7 @@ func _test_ai_opponent_intercepts_and_returns_player_drive() -> bool:
 
 func _test_wide_sidespin_shot_forces_ai_dive_or_off_balance() -> bool:
 	var ai: PlayerFootworkState = PlayerFootworkSim.create_default(TableSpec.CourtSide.OPPONENT)
-	ai.position_xz = Vector2(-0.75, -1.78)
+	ai.position_xz = Vector2(-1.32, -1.78)
 
 	var req: ShotRequest = ShotRequest.new()
 	req.striker = TableSpec.CourtSide.PLAYER
@@ -308,16 +309,16 @@ func _test_full_ai_vs_ai_stress() -> bool:
 				any_nan = true
 				break
 
-			var p_dec: Dictionary = AiOpponentSim.decide(p_fw, ball, rs.rally_hits, 0.88)
+			var p_dec: Dictionary = AiOpponentSim.decide(p_fw, ball, rs.rally_hits, 0.88, o_fw.position_xz, null, 1.0, _point_i)
 			p_fw.stance = p_dec["desired_stance"] as TableSpec.Stance
 			p_fw = PlayerFootworkSim.step(p_fw, p_dec["footwork_input"], dt)
-			var o_dec: Dictionary = AiOpponentSim.decide(o_fw, ball, rs.rally_hits, 0.80)
+			var o_dec: Dictionary = AiOpponentSim.decide(o_fw, ball, rs.rally_hits, 0.80, p_fw.position_xz, null, 1.0, _point_i)
 			o_fw.stance = o_dec["desired_stance"] as TableSpec.Stance
 			o_fw = PlayerFootworkSim.step(o_fw, o_dec["footwork_input"], dt)
 
 			if p_dec["should_strike"] and p_cd <= 0.0:
 				var p_req: ShotRequest = p_dec["shot_request"]
-				var p_res: ShotResult = ShotSolver.solve(p_req)
+				var p_res: ShotResult = AiOpponentSim.solve_return(p_req, 0.88)
 				p_fw = PlayerFootworkSim.apply_contact_result(p_fw, p_dec["reach_eval"])
 				ball.position = p_req.contact_position
 				ball.velocity = p_res.launch_velocity
@@ -330,7 +331,7 @@ func _test_full_ai_vs_ai_stress() -> bool:
 				rs = RallyRules.on_shot_hit(rs, TableSpec.CourtSide.PLAYER, p_res.quality)
 			elif o_dec["should_strike"] and o_cd <= 0.0:
 				var o_req: ShotRequest = o_dec["shot_request"]
-				var o_res: ShotResult = ShotSolver.solve(o_req)
+				var o_res: ShotResult = AiOpponentSim.solve_return(o_req, 0.80)
 				o_fw = PlayerFootworkSim.apply_contact_result(o_fw, o_dec["reach_eval"])
 				ball.position = o_req.contact_position
 				ball.velocity = o_res.launch_velocity
@@ -429,6 +430,45 @@ func _test_ai_archetypes_and_targeting() -> bool:
 	return true
 
 
+func _test_ai_varies_shots_on_repeat_feeds() -> bool:
+	var ai := PlayerFootworkSim.create_default(TableSpec.CourtSide.OPPONENT)
+	ai.position_xz = Vector2(0.2, -1.68)
+	var ball := BallState.new()
+	ball.position = Vector3(-0.15, TableSpec.TABLE_HEIGHT + 0.23, -1.24)
+	ball.velocity = Vector3(0.0, -0.35, -5.0)
+	ball.last_hit_by = TableSpec.CourtSide.PLAYER
+	ball.bounces_opponent_side = 1
+
+	var seen: Dictionary = {}
+	var curved_drive := false
+	var landed := 0
+	for point_index in range(7):
+		var decision := AiOpponentSim.decide(ai, ball, 1, 0.86, Vector2(0.0, 1.8), null, 1.0, point_index)
+		if not decision["should_strike"]:
+			continue
+		var req: ShotRequest = decision["shot_request"]
+		var res := AiOpponentSim.solve_return(req, 0.86)
+		var outgoing := BallState.new()
+		outgoing.position = req.contact_position
+		outgoing.velocity = res.launch_velocity
+		outgoing.spin = res.launch_spin
+		var flight := BallPhysics.simulate_until_first_bounce(outgoing)
+		if flight["bounced_side"] == TableSpec.CourtSide.PLAYER:
+			landed += 1
+			seen[req.mode] = true
+			curved_drive = curved_drive or (req.mode == TableSpec.ShotMode.DRIVE and absf(res.launch_spin.y) > 50.0)
+	_assert_true(landed >= 5, "AI should land most of the repeat feed returns, got %d/7" % landed)
+	_assert_true(seen.size() >= 2 and curved_drive, "Legal AI returns should vary stroke and include a drive with sidespin")
+
+	ball.position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.15, -0.82)
+	ball.velocity = Vector3(0.0, -0.22, -2.3)
+	ball.spin = TableSpec.spin_for_travel_direction(-180.0, 0.0, -1.0)
+	var close := AiOpponentSim.decide(ai, ball, 1)
+	_assert_true(close["should_strike"] and (close["shot_request"] as ShotRequest).mode == TableSpec.ShotMode.PUSH,
+		"AI should step in and push a reachable short backspin ball")
+	return true
+
+
 func _test_rally_stats() -> bool:
 	var st: RallyStats = RallyStats.new()
 	var sweet_res: ShotResult = ShotResult.new()
@@ -453,8 +493,6 @@ func _test_rally_stats() -> bool:
 
 
 func _test_stroke_gesture_solver() -> bool:
-	var vp: Vector2 = Vector2(1280.0, 720.0)
-
 	var chord_compound: Vector2 = StrokeGestureSolver.resolve_spin_chord(true, false, false, true, false)
 	var chord_cancel_v: Vector2 = StrokeGestureSolver.resolve_spin_chord(true, true, false, false, false)
 	var chord_cancel_h: Vector2 = StrokeGestureSolver.resolve_spin_chord(false, false, true, true, false)
@@ -465,63 +503,18 @@ func _test_stroke_gesture_solver() -> bool:
 		"Opposing buttons on the same axis must cancel cleanly to 0.0")
 	_assert_true(chord_flat.is_equal_approx(Vector2.ZERO), "MMB Flat chord must resolve to zero spin")
 
-	var slow_attack: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.FOREHAND, true, false, false, true, false, Vector2(0.0, -90.0), 280.0, vp, 1.0
-	)
-	var med_attack: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.FOREHAND, true, false, false, true, false, Vector2(0.0, -90.0), 860.0, vp, 1.0
-	)
-	var fast_attack: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.FOREHAND, true, false, false, true, false, Vector2(0.0, -90.0), 1750.0, vp, 1.0
-	)
-	_assert_true(slow_attack["mode"] == TableSpec.ShotMode.DRIVE and float(slow_attack["topspin_input"]) > 0.9 and float(slow_attack["sidespin_input"]) > 0.9,
-		"MB5 + RMB upward swipe in Forehand must produce compound topspin+right-sidespin DRIVE")
-	_assert_true(String(slow_attack["speed_band"]) == "SLOW" and String(med_attack["speed_band"]) == "MED" and String(fast_attack["speed_band"]) == "FAST",
-		"Windowed px/sec velocity must separate SLOW / MED / FAST bands cleanly")
-	_assert_true(float(slow_attack["stroke_speed"]) < float(med_attack["stroke_speed"]) - 0.15 and float(med_attack["stroke_speed"]) < float(fast_attack["stroke_speed"]) - 0.15,
-		"SLOW < MED < FAST stroke speeds must increase distinctly (%.2f, %.2f, %.2f)" % [
-			float(slow_attack["stroke_speed"]), float(med_attack["stroke_speed"]), float(fast_attack["stroke_speed"])
-		])
-
-	var sens_low: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.FOREHAND, true, false, false, false, false, Vector2(0.0, -80.0), 860.0, vp, GameConfig.swipe_sensitivity_scale_for_level(1)
-	)
-	var sens_high: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.FOREHAND, true, false, false, false, false, Vector2(0.0, -80.0), 860.0, vp, GameConfig.swipe_sensitivity_scale_for_level(10)
-	)
-	_assert_true(float(sens_high["stroke_speed"]) > float(sens_low["stroke_speed"]) + 0.35,
-		"Higher swipe sensitivity must scale identical px/sec swipe into faster stroke_speed (low=%.2f, high=%.2f)" % [
-			float(sens_low["stroke_speed"]), float(sens_high["stroke_speed"])
-		])
-
-	var back_up_stripped: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.FOREHAND, false, true, false, false, false, Vector2(0.0, -100.0), 900.0, vp, 1.0
-	)
-	_assert_true(bool(back_up_stripped["stripped_forbidden_spin"]) and is_equal_approx(float(back_up_stripped["topspin_input"]), 0.0) and back_up_stripped["mode"] == TableSpec.ShotMode.FLAT_HIT,
-		"MB4 Backspin + upward Attack swipe must strip forbidden backspin into FLAT_HIT")
-
-	var top_down_stripped: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.BACKHAND, true, false, false, false, false, Vector2(0.0, 110.0), 900.0, vp, 1.0
-	)
-	_assert_true(bool(top_down_stripped["stripped_forbidden_spin"]) and is_equal_approx(float(top_down_stripped["topspin_input"]), 0.0) and top_down_stripped["mode"] == TableSpec.ShotMode.CHOP,
-		"MB5 Topspin + downward Chop swipe must strip forbidden topspin into flat CHOP")
-
-	var back_down_chop: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.BACKHAND, false, true, true, false, false, Vector2(0.0, 110.0), 900.0, vp, 1.0
-	)
-	_assert_true(not bool(back_down_chop["stripped_forbidden_spin"]) and back_down_chop["mode"] == TableSpec.ShotMode.CHOP and float(back_down_chop["topspin_input"]) <= -0.95 and float(back_down_chop["sidespin_input"]) <= -0.95,
-		"MB4 + LMB downward swipe must produce heavy backspin + left-sidespin CHOP")
-
-	var push_top_stripped: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.PUSH, true, false, false, false, false, Vector2(0.0, -40.0), 300.0, vp, 1.0
-	)
-	var push_back_long: Dictionary = StrokeGestureSolver.solve_stance_gesture(
-		TableSpec.Stance.PUSH, false, true, false, false, false, Vector2(0.0, -140.0), 1200.0, vp, 1.0
-	)
-	_assert_true(push_top_stripped["mode"] == TableSpec.ShotMode.PUSH and bool(push_top_stripped["stripped_forbidden_spin"]) and is_equal_approx(float(push_top_stripped["topspin_input"]), 0.0),
-		"MB5 Topspin in PUSH stance must strip topspin into Flat Push")
-	_assert_true(push_back_long["mode"] == TableSpec.ShotMode.PUSH and float(push_back_long["topspin_input"]) <= -0.85 and float(push_back_long["stroke_distance"]) > float(push_top_stripped["stroke_distance"]) + 0.35,
-		"Fast longer backspin Push must produce heavy backspin and deeper stroke_distance than short slow Push")
+	var aim := Vector2(0.2, -0.86)
+	var drive := StrokeGestureSolver.held_shot(TableSpec.Stance.FOREHAND, chord_compound, 1.0, aim)
+	_assert_true(drive.mode == TableSpec.ShotMode.DRIVE and drive.topspin_input == 1.0 and drive.sidespin_input == 1.0,
+		"MB5 + RMB must combine topspin and right sidespin")
+	var chop := StrokeGestureSolver.held_shot(TableSpec.Stance.BACKHAND, Vector2(-1, -1), 1.0, aim)
+	_assert_true(chop.mode == TableSpec.ShotMode.CHOP and chop.topspin_input < 0.0 and chop.sidespin_input < 0.0,
+		"MB4 + LMB must chop with left sidespin")
+	var push := StrokeGestureSolver.held_shot(TableSpec.Stance.PUSH, chord_compound, 1.0, aim)
+	_assert_true(push.mode == TableSpec.ShotMode.PUSH and push.topspin_input == 0.0 and push.sidespin_input == 1.0,
+		"Push must strip topspin and retain sidespin")
+	var flat := StrokeGestureSolver.held_shot(TableSpec.Stance.FOREHAND, chord_flat, 1.0, aim)
+	_assert_true(flat.mode == TableSpec.ShotMode.FLAT_HIT, "Neutral chord must block or smash")
 
 	var err_apex: float = StrokeGestureSolver.compute_timing_error(1.20, 1.84, TableSpec.CourtSide.PLAYER, 0.0)
 	var err_rising: float = StrokeGestureSolver.compute_timing_error(1.20, 1.84, TableSpec.CourtSide.PLAYER, 2.2)
