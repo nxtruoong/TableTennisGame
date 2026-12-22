@@ -3,12 +3,18 @@ extends Node3D
 
 const _RIPPLE_POOL_SIZE: int = 6
 const _RIPPLE_LIFETIME: float = 0.58
+const _CONTACT_FLASH_POOL_SIZE: int = 4
+const _CONTACT_FLASH_LIFETIME: float = 0.45
+const _ASSIST_ON_TINT: Color = Color(0.18, 0.94, 0.82)
+const _ASSIST_OFF_TINT: Color = Color(1.0, 0.68, 0.18)
 
 var _initialized: bool = false
 var _shadow_disc: MeshInstance3D = null
 var _shadow_mat: StandardMaterial3D = null
 var _ripples: Array[Dictionary] = []
 var _ripple_cursor: int = 0
+var _contact_flashes: Array[Dictionary] = []
+var _contact_flash_cursor: int = 0
 var _net_vibe_timer: float = 0.0
 var _net_vibe_intensity: float = 0.0
 
@@ -79,6 +85,116 @@ func _ensure_initialized() -> void:
 			"max_scale": 3.4,
 		})
 
+	for _j: int in range(_CONTACT_FLASH_POOL_SIZE):
+		var f_root: Node3D = Node3D.new()
+		f_root.visible = false
+		add_child(f_root)
+
+		var disc: MeshInstance3D = MeshInstance3D.new()
+		var disc_mesh: CylinderMesh = CylinderMesh.new()
+		disc_mesh.top_radius = 0.075
+		disc_mesh.bottom_radius = 0.075
+		disc_mesh.height = 0.0025
+		disc_mesh.radial_segments = 28
+		disc.mesh = disc_mesh
+		disc.scale = Vector3(0.96, 1.0, 1.04)
+		var disc_mat: StandardMaterial3D = StandardMaterial3D.new()
+		disc_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		disc_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		disc_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		disc_mat.emission_enabled = true
+		disc.material_override = disc_mat
+		f_root.add_child(disc)
+
+		var rim: MeshInstance3D = MeshInstance3D.new()
+		var rim_mesh: TorusMesh = TorusMesh.new()
+		rim_mesh.inner_radius = 0.068
+		rim_mesh.outer_radius = 0.078
+		rim_mesh.rings = 28
+		rim_mesh.ring_segments = 8
+		rim.mesh = rim_mesh
+		rim.scale = Vector3(0.96, 1.0, 1.04)
+		var rim_mat: StandardMaterial3D = StandardMaterial3D.new()
+		rim_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		rim_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		rim_mat.emission_enabled = true
+		rim.material_override = rim_mat
+		f_root.add_child(rim)
+
+		var normal_mat: StandardMaterial3D = StandardMaterial3D.new()
+		normal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		normal_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		normal_mat.emission_enabled = true
+
+		var normal_shaft: MeshInstance3D = MeshInstance3D.new()
+		var n_shaft_mesh: CylinderMesh = CylinderMesh.new()
+		n_shaft_mesh.top_radius = 0.0045
+		n_shaft_mesh.bottom_radius = 0.0045
+		n_shaft_mesh.height = 0.13
+		n_shaft_mesh.radial_segments = 10
+		normal_shaft.mesh = n_shaft_mesh
+		normal_shaft.position = Vector3(0.0, 0.065, 0.0)
+		normal_shaft.material_override = normal_mat
+		f_root.add_child(normal_shaft)
+
+		var normal_tip: MeshInstance3D = MeshInstance3D.new()
+		var n_tip_mesh: CylinderMesh = CylinderMesh.new()
+		n_tip_mesh.top_radius = 0.0
+		n_tip_mesh.bottom_radius = 0.013
+		n_tip_mesh.height = 0.036
+		n_tip_mesh.radial_segments = 12
+		normal_tip.mesh = n_tip_mesh
+		normal_tip.position = Vector3(0.0, 0.142, 0.0)
+		normal_tip.material_override = normal_mat
+		f_root.add_child(normal_tip)
+
+		var brush_pivot: Node3D = Node3D.new()
+		brush_pivot.position = Vector3(0.0, 0.004, 0.0)
+		brush_pivot.visible = false
+		f_root.add_child(brush_pivot)
+
+		var brush_mat: StandardMaterial3D = StandardMaterial3D.new()
+		brush_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		brush_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		brush_mat.emission_enabled = true
+
+		var brush_shaft: MeshInstance3D = MeshInstance3D.new()
+		var b_shaft_mesh: CylinderMesh = CylinderMesh.new()
+		b_shaft_mesh.top_radius = 0.0032
+		b_shaft_mesh.bottom_radius = 0.0032
+		b_shaft_mesh.height = 0.12
+		b_shaft_mesh.radial_segments = 8
+		brush_shaft.mesh = b_shaft_mesh
+		brush_shaft.material_override = brush_mat
+		brush_pivot.add_child(brush_shaft)
+
+		var brush_tip: MeshInstance3D = MeshInstance3D.new()
+		var b_tip_mesh: CylinderMesh = CylinderMesh.new()
+		b_tip_mesh.top_radius = 0.0
+		b_tip_mesh.bottom_radius = 0.010
+		b_tip_mesh.height = 0.028
+		b_tip_mesh.radial_segments = 10
+		brush_tip.mesh = b_tip_mesh
+		brush_tip.material_override = brush_mat
+		brush_pivot.add_child(brush_tip)
+
+		_contact_flashes.append({
+			"root": f_root,
+			"disc": disc,
+			"rim": rim,
+			"disc_mat": disc_mat,
+			"rim_mat": rim_mat,
+			"normal_mat": normal_mat,
+			"brush_pivot": brush_pivot,
+			"brush_shaft": brush_shaft,
+			"brush_tip": brush_tip,
+			"brush_mat": brush_mat,
+			"age": _CONTACT_FLASH_LIFETIME,
+			"plane_color": Color.WHITE,
+			"normal_color": _ASSIST_ON_TINT,
+			"brush_color": Color.WHITE,
+		})
+
 
 func update_ball_shadow(ball_pos: Vector3, show_shadow: bool = true) -> void:
 	_ensure_initialized()
@@ -147,6 +263,75 @@ func spawn_foot_scuff(pos_xz: Vector2, is_dive: bool = false) -> void:
 	slot["max_scale"] = 6.2 if is_dive else 4.2
 
 
+func spawn_contact_flash(
+	contact_pos: Vector3,
+	face_normal: Vector3,
+	racket_velocity: Vector3,
+	color: Color,
+	assist_used: bool = true
+) -> void:
+	_ensure_initialized()
+	if face_normal.length_squared() <= 1e-6:
+		return
+	var slot: Dictionary = _contact_flashes[_contact_flash_cursor]
+	_contact_flash_cursor = (_contact_flash_cursor + 1) % _contact_flashes.size()
+
+	var n: Vector3 = face_normal.normalized()
+	var ref_vec: Vector3 = Vector3.RIGHT if absf(n.dot(Vector3.UP)) > 0.95 else Vector3.UP
+	var bx: Vector3 = ref_vec.cross(n).normalized()
+	var bz: Vector3 = bx.cross(n).normalized()
+	var plane_basis: Basis = Basis(bx, n, bz)
+
+	var f_root: Node3D = slot["root"] as Node3D
+	f_root.position = contact_pos
+	f_root.basis = plane_basis
+	f_root.visible = true
+
+	var disc: MeshInstance3D = slot["disc"] as MeshInstance3D
+	var rim: MeshInstance3D = slot["rim"] as MeshInstance3D
+	disc.scale = Vector3(0.96, 1.0, 1.04)
+	rim.scale = Vector3(0.96, 1.0, 1.04)
+
+	var normal_col: Color = _ASSIST_ON_TINT if assist_used else _ASSIST_OFF_TINT
+	var plane_col: Color = color.lerp(normal_col, 0.28)
+	var brush_col: Color = color.lightened(0.18)
+
+	slot["age"] = 0.0
+	slot["plane_color"] = plane_col
+	slot["normal_color"] = normal_col
+	slot["brush_color"] = brush_col
+
+	var v_tan: Vector3 = racket_velocity - n * racket_velocity.dot(n)
+	var v_tan_speed: float = v_tan.length()
+	var brush_pivot: Node3D = slot["brush_pivot"] as Node3D
+	if v_tan_speed > 0.35:
+		brush_pivot.visible = true
+		var local_tan: Vector3 = plane_basis.inverse() * v_tan
+		var tan_dir_xz: Vector3 = Vector3(local_tan.x, 0.0, local_tan.z).normalized()
+		var tan_side: Vector3 = tan_dir_xz.cross(Vector3.UP).normalized()
+		brush_pivot.basis = Basis(tan_side, tan_dir_xz, Vector3.UP)
+		var brush_len: float = clampf(0.075 + v_tan_speed * 0.011, 0.085, 0.24)
+		var brush_shaft: MeshInstance3D = slot["brush_shaft"] as MeshInstance3D
+		var brush_tip: MeshInstance3D = slot["brush_tip"] as MeshInstance3D
+		brush_shaft.scale = Vector3(1.0, brush_len / 0.12, 1.0)
+		brush_shaft.position = Vector3(0.0, brush_len * 0.5, 0.0)
+		brush_tip.position = Vector3(0.0, brush_len + 0.014, 0.0)
+	else:
+		brush_pivot.visible = false
+
+	_apply_contact_flash_visual(slot, 0.0)
+
+
+func get_active_contact_flash_count() -> int:
+	_ensure_initialized()
+	var count: int = 0
+	for slot: Dictionary in _contact_flashes:
+		var f_root: Node3D = slot["root"] as Node3D
+		if f_root.visible and float(slot["age"]) < _CONTACT_FLASH_LIFETIME:
+			count += 1
+	return count
+
+
 func trigger_net_vibration(intensity: float = 1.0) -> void:
 	_net_vibe_timer = 0.55
 	_net_vibe_intensity = clampf(intensity, 0.2, 1.5)
@@ -177,9 +362,50 @@ func step_effects(dt: float, net_node: Node3D = null) -> void:
 		ring_mat.emission = base_col * (1.4 * (1.0 - u))
 		kick_mat.albedo_color = Color(base_col.r, base_col.g, base_col.b, (1.0 - u) * 0.88)
 
+	for f_slot: Dictionary in _contact_flashes:
+		var f_age: float = float(f_slot["age"])
+		if f_age >= _CONTACT_FLASH_LIFETIME:
+			continue
+		f_age += dt
+		f_slot["age"] = f_age
+		var f_root: Node3D = f_slot["root"] as Node3D
+		if f_age >= _CONTACT_FLASH_LIFETIME:
+			f_root.visible = false
+			continue
+		var f_u: float = clampf(f_age / _CONTACT_FLASH_LIFETIME, 0.0, 1.0)
+		_apply_contact_flash_visual(f_slot, f_u)
+
 	if _net_vibe_timer > 0.0:
 		_net_vibe_timer = maxf(0.0, _net_vibe_timer - dt)
 		if net_node != null:
 			var t_elapsed: float = 0.55 - _net_vibe_timer
 			var wobble: float = sin(t_elapsed * 46.0) * exp(-t_elapsed * 7.2) * 0.016 * _net_vibe_intensity
 			net_node.position.z = wobble if _net_vibe_timer > 0.0 else 0.0
+
+
+func _apply_contact_flash_visual(slot: Dictionary, u: float) -> void:
+	var fade: float = (1.0 - u) * (1.0 - u)
+	var ease_out: float = 1.0 - fade
+	var plane_scale: float = lerpf(0.92, 1.08, ease_out)
+	var disc: MeshInstance3D = slot["disc"] as MeshInstance3D
+	var rim: MeshInstance3D = slot["rim"] as MeshInstance3D
+	disc.scale = Vector3(0.96 * plane_scale, 1.0, 1.04 * plane_scale)
+	rim.scale = Vector3(0.96 * plane_scale, 1.0, 1.04 * plane_scale)
+
+	var plane_col: Color = slot["plane_color"] as Color
+	var normal_col: Color = slot["normal_color"] as Color
+	var brush_col: Color = slot["brush_color"] as Color
+
+	var disc_mat: StandardMaterial3D = slot["disc_mat"] as StandardMaterial3D
+	var rim_mat: StandardMaterial3D = slot["rim_mat"] as StandardMaterial3D
+	var normal_mat: StandardMaterial3D = slot["normal_mat"] as StandardMaterial3D
+	var brush_mat: StandardMaterial3D = slot["brush_mat"] as StandardMaterial3D
+
+	disc_mat.albedo_color = Color(plane_col.r, plane_col.g, plane_col.b, 0.30 * fade)
+	disc_mat.emission = plane_col * (0.75 * fade)
+	rim_mat.albedo_color = Color(plane_col.r, plane_col.g, plane_col.b, 0.88 * fade)
+	rim_mat.emission = plane_col * (1.35 * fade)
+	normal_mat.albedo_color = Color(normal_col.r, normal_col.g, normal_col.b, 0.94 * fade)
+	normal_mat.emission = normal_col * (1.60 * fade)
+	brush_mat.albedo_color = Color(brush_col.r, brush_col.g, brush_col.b, 0.90 * fade)
+	brush_mat.emission = brush_col * (1.45 * fade)

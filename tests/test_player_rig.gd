@@ -22,6 +22,7 @@ func run_all() -> void:
 	_run_case("game_config_speed_levels_1_to_10_scale_monotonically", _test_game_config_speed_levels)
 	_run_case("table_tennis_sfx_synthesizes_valid_pcm_streams", _test_table_tennis_sfx_streams)
 	_run_case("court_effects_ball_shadow_bounce_ripple_and_net_vibe", _test_court_effects)
+	_run_case("court_effects_contact_flash_spawns_and_fades", _test_court_effects_contact_flash)
 	_run_case("court_scoreboard_syncs_score_server_and_deuce", _test_court_scoreboard)
 	_run_case("court_callouts_spawns_rises_fades_and_respects_hardcore", _test_court_callouts)
 	_run_case("spin_aura_describes_shot_and_spin_for_all_shot_types", _test_spin_aura_describe_shot_and_spin)
@@ -657,6 +658,44 @@ func _test_court_effects() -> bool:
 	_assert_true(absf(net_dummy.position.z) < 0.0005, "Net vibration must decay back to zero")
 
 	net_dummy.free()
+	fx.free()
+	return true
+
+
+func _test_court_effects_contact_flash() -> bool:
+	var fx: CourtEffects = CourtEffects.new()
+	_assert_true(fx.get_active_contact_flash_count() == 0, "Contact flash pool must start inactive")
+
+	var contact_pos: Vector3 = Vector3(0.22, 0.98, 1.15)
+	var face_normal: Vector3 = Vector3(0.0, -0.34, -0.94).normalized()
+	var racket_vel: Vector3 = Vector3(0.0, 9.5, -10.0)
+	fx.spawn_contact_flash(contact_pos, face_normal, racket_vel, Color.ORANGE, true)
+	_assert_true(fx.get_active_contact_flash_count() == 1, "spawn_contact_flash must activate 1 slot")
+
+	var slot0: Dictionary = fx._contact_flashes[0]
+	var root0: Node3D = slot0["root"] as Node3D
+	var brush0: Node3D = slot0["brush_pivot"] as Node3D
+	var normal_mat0: StandardMaterial3D = slot0["normal_mat"] as StandardMaterial3D
+	_assert_true(root0.position.is_equal_approx(contact_pos), "Contact flash root must sit at contact_pos")
+	_assert_true(root0.basis.y.normalized().dot(face_normal) > 0.999, "Contact flash +Y normal pointer must align strictly with face_normal")
+	_assert_true(brush0.visible, "Tangential racket velocity must show brush arrow")
+	_assert_true(normal_mat0.albedo_color.g > normal_mat0.albedo_color.r + 0.4,
+		"Assist ON contact flash normal must use emerald-cyan tint")
+
+	fx.spawn_contact_flash(Vector3(-0.18, 0.86, 1.25), Vector3(0.0, 0.30, -0.95).normalized(), Vector3(0.0, -6.5, -4.0), Color.CYAN, false)
+	_assert_true(fx.get_active_contact_flash_count() == 2, "Second spawn_contact_flash must activate slot 2")
+	var normal_mat1: StandardMaterial3D = fx._contact_flashes[1]["normal_mat"] as StandardMaterial3D
+	_assert_true(normal_mat1.albedo_color.r > normal_mat1.albedo_color.b + 0.5,
+		"Assist OFF contact flash normal must use warm amber tint")
+
+	var initial_alpha: float = normal_mat0.albedo_color.a
+	fx.step_effects(0.22)
+	_assert_true(fx.get_active_contact_flash_count() == 2, "Contact flashes must stay active mid-lifetime")
+	_assert_true(normal_mat0.albedo_color.a < initial_alpha * 0.5, "Contact flash must fade smoothly over lifetime")
+
+	fx.step_effects(0.30)
+	_assert_true(fx.get_active_contact_flash_count() == 0, "Contact flashes must expire and hide after lifetime")
+
 	fx.free()
 	return true
 
