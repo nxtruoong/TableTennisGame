@@ -26,6 +26,7 @@ func run_all() -> void:
 	_run_case("court_scoreboard_syncs_score_server_and_deuce", _test_court_scoreboard)
 	_run_case("court_callouts_spawns_rises_fades_and_respects_hardcore", _test_court_callouts)
 	_run_case("spin_aura_describes_shot_and_spin_for_all_shot_types", _test_spin_aura_describe_shot_and_spin)
+	_run_case("showcase_presets_1_to_9_solve_physical_contact", _test_showcase_presets_1_to_9)
 
 
 func _run_case(case_name: String, fn: Callable) -> void:
@@ -796,4 +797,42 @@ func _test_spin_aura_describe_shot_and_spin() -> bool:
 	var d_srv: Dictionary = SpinAura.describe_shot_and_spin(req_srv, res_srv, true)
 	_assert_true(String(d_srv["callout"]) == "SERVE (PENDULUM) | RIGHT SIDE",
 		"Right-sidespin pendulum serve must report SERVE (PENDULUM) | RIGHT SIDE, got %s" % String(d_srv["callout"]))
+	return true
+
+
+func _test_showcase_presets_1_to_9() -> bool:
+	var cfg: GameConfig = GameConfig.new()
+	var rubber: RubberProfile = RubberProfile.create(RubberProfile.Archetype.ALL_ROUND)
+	for pid: int in range(1, 10):
+		var data: Dictionary = SpinVisualizer.build_showcase_preset_request(pid, rubber, true, cfg)
+		var req: ShotRequest = data["request"] as ShotRequest
+		var res: ShotResult = ShotSolver.solve(req)
+		var speed: float = res.launch_velocity.length()
+		_assert_true(speed > 3.5 and res.launch_velocity.z < -2.0,
+			"Preset %d must launch forward toward opponent (speed=%.2f, vz=%.2f)" % [pid, speed, res.launch_velocity.z])
+		_assert_true(absf(res.face_normal.length() - 1.0) < 1e-3 and res.face_normal.z < -0.2,
+			"Preset %d must produce a unit forward face_normal, got %s" % [pid, str(res.face_normal)])
+		_assert_true(res.assist_used, "Preset %d with Auto Racket Angle ON must set assist_used" % pid)
+		if pid <= 8:
+			var ball: BallState = BallState.new()
+			ball.position = req.contact_position
+			ball.velocity = res.launch_velocity
+			ball.spin = res.launch_spin
+			ball.last_hit_by = TableSpec.CourtSide.PLAYER
+			var flight: Dictionary = BallPhysics.simulate_until_first_bounce(ball, 2.5, TableSpec.FIXED_DT)
+			var landed_opp: bool = (
+				not bool(flight["hit_net"])
+				and bool(flight["bounced_on_table"])
+				and flight["bounced_side"] == TableSpec.CourtSide.OPPONENT
+			)
+			_assert_true(landed_opp, "Preset %d (%s) must land cleanly on opponent table" % [pid, String(data["name"])])
+		if pid == 2:
+			var chop_spin: float = TableSpec.topspin_along_travel(res.launch_spin, -1.0)
+			_assert_true(chop_spin < -250.0, "Preset 2 heavy chop must generate strong backspin, got %.1f rad/s" % chop_spin)
+		if pid == 8:
+			_assert_true(res.is_smash and speed >= 21.0,
+				"Preset 8 Kill Smash must trigger smash at >= 21 m/s, got %.2f m/s" % speed)
+		if pid == 9:
+			_assert_true(res.quality == TableSpec.ShotQuality.OFF_BALANCE_POPUP,
+				"Preset 9 must produce OFF_BALANCE_POPUP quality")
 	return true

@@ -138,6 +138,9 @@ var _hud_config_summary: Label = null
 var _config_panel: PanelContainer = null
 var _speed_slider: HSlider = null
 var _speed_value_label: Label = null
+var _ball_pace_slider: HSlider = null
+var _ball_pace_value_label: Label = null
+var _auto_angle_btn: Button = null
 var _move_speed_slider: HSlider = null
 var _move_speed_value_label: Label = null
 var _sens_slider: HSlider = null
@@ -461,26 +464,27 @@ func _process(delta: float) -> void:
 
 	var sim_scale: float = _effective_sim_scale()
 	var scaled_dt: float = minf(delta, 0.05) * sim_scale
+	var ball_dt: float = scaled_dt * _game_config.ball_pace_scale()
 	_player_hit_cooldown = maxf(0.0, _player_hit_cooldown - scaled_dt)
 	_opp_hit_cooldown = maxf(0.0, _opp_hit_cooldown - scaled_dt)
 
 	if _court_mode != CourtMode.SHOWCASE:
 		_step_interactive_players(scaled_dt)
 		if _serve_toss_active:
-			_step_serve_toss(scaled_dt)
+			_step_serve_toss(ball_dt)
 		elif _is_match_mode() and _rally_state.phase == RallyState.Phase.WAITING_SERVE:
 			_update_held_serve_ball()
 	else:
 		_sync_controlling_strike_zone()
 
-	_sim_accumulator += scaled_dt
+	_sim_accumulator += ball_dt
 	var steps_this_frame: int = 0
 	while _sim_accumulator >= TableSpec.FIXED_DT and steps_this_frame < 16:
 		_step_ball_once()
 		_sim_accumulator -= TableSpec.FIXED_DT
 		steps_this_frame += 1
 
-	_sync_ball_visuals(scaled_dt)
+	_sync_ball_visuals(ball_dt)
 	if _ball_state.is_live and (not _is_match_mode() or _rally_state.phase == RallyState.Phase.IN_RALLY):
 		var p_act: StringName = _player_rig.get_current_action() if _player_rig != null else &"idle_ready"
 		var o_act: StringName = _opp_rig.get_current_action() if _opp_rig != null else &"idle_ready"
@@ -1234,6 +1238,7 @@ func _execute_player_strike(p_eval: StrikeReachEval, gesture: Dictionary) -> voi
 	req.in_sweet_spot = p_eval.in_sweet_spot
 	req.balance = p_eval.effective_balance
 	req.rubber = _active_rubber()
+	req.auto_racket_angle = _game_config.auto_racket_angle
 	req.ball_speed_mult = _game_config.ball_speed_mult_for_request(req, false)
 	req.timing_window_scale = _game_config.timing_window_scale()
 	req.early_rise_timing_mult = _game_config.early_rise_timing_mult()
@@ -1274,10 +1279,12 @@ func _execute_player_strike(p_eval: StrikeReachEval, gesture: Dictionary) -> voi
 			_callouts.spawn("SWEET SPOT!", req.contact_position, Color("#FFD54F"), 1.15)
 
 	var strip_tag: String = " [Spin Stripped]" if bool(gesture["stripped_forbidden_spin"]) else ""
-	_last_player_shot_label = "%s [%s] | %.1f m/s | %s%s%s" % [
+	_last_player_shot_label = "%s [%s] | %.1f m/s | Pitch %+.0fd %s | %s%s%s" % [
 		TableSpec.ShotQuality.keys()[res.quality],
 		_last_swipe_band,
 		res.launch_velocity.length(),
+		res.applied_face_pitch_deg,
+		"Auto" if res.assist_used else "Man",
 		"SWEET SPOT " if p_eval.in_sweet_spot else "",
 		"STUMBLE!" if p_eval.triggers_stumble else ("KILL SMASH!" if res.is_smash else ""),
 		strip_tag,
@@ -1316,6 +1323,9 @@ func _apply_shot_to_ball(req: ShotRequest, res: ShotResult, striker: TableSpec.C
 
 	_append_trail_point(_ball_state.position)
 	_apply_aura_style()
+	if _court_effects != null and not _hardcore_enabled:
+		var aura_color: Color = SpinAura.color_for_spin(_ball_state.spin, _active_shot_dir_z)
+		_court_effects.spawn_contact_flash(res.contact_point, res.face_normal, res.racket_velocity, aura_color, res.assist_used)
 	_sync_ball_visuals(0.0)
 
 
@@ -1405,6 +1415,114 @@ func _update_dynamic_camera(delta: float) -> void:
 		_camera.position += shake_offset * 0.25
 
 
+static func build_showcase_preset_request(
+	preset_id: int,
+	rubber: RubberProfile,
+	auto_racket_angle: bool,
+	game_config: GameConfig
+) -> Dictionary:
+	var req: ShotRequest = ShotRequest.new()
+	req.striker = TableSpec.CourtSide.PLAYER
+	req.contact_position = Vector3(0.0, 0.98, 1.15)
+	req.target_xz = Vector2(0.0, -0.95)
+	req.balance = 1.0
+	req.timing_error = 0.0
+	req.rubber = rubber
+	req.auto_racket_angle = auto_racket_angle
+	var preset_name: String = ""
+
+	match preset_id:
+		1:
+			preset_name = "1: Topspin Power Drive (Orange)"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.95
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.82
+			req.stroke_distance = 0.78
+			req.in_sweet_spot = true
+		2:
+			preset_name = "2: Heavy Backspin Chop (Cyan)"
+			req.mode = TableSpec.ShotMode.CHOP
+			req.contact_position = Vector3(0.0, 0.92, 1.22)
+			req.incoming_velocity = Vector3(0.0, -0.5, 9.5)
+			req.incoming_spin = TableSpec.spin_for_travel_direction(240.0, 0.0, 1.0)
+			req.topspin_input = -1.0
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.85
+			req.stroke_distance = 0.80
+			req.in_sweet_spot = true
+		3:
+			preset_name = "3: Right Sidespin Hook + Bounce Kick (Lime)"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.15
+			req.sidespin_input = 1.0
+			req.stroke_speed = 0.80
+			req.target_xz = Vector2(0.22, -0.95)
+		4:
+			preset_name = "4: Left Sidespin Hook + Bounce Kick (Magenta)"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.topspin_input = 0.15
+			req.sidespin_input = -1.0
+			req.stroke_speed = 0.80
+			req.target_xz = Vector2(-0.22, -0.95)
+		5:
+			preset_name = "5: Slow High-Spin Loop vs Heavy Backspin"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.incoming_velocity = Vector3(0.0, -0.4, 7.5)
+			req.incoming_spin = TableSpec.spin_for_travel_direction(-300.0, 0.0, 1.0)
+			req.topspin_input = 1.0
+			req.sidespin_input = 0.35
+			req.stroke_speed = 0.36
+			req.in_sweet_spot = true
+			req.target_xz = Vector2(0.18, -1.05)
+		6:
+			preset_name = "6: Short Ghost Push (Heavy Check Near Net)"
+			req.mode = TableSpec.ShotMode.PUSH
+			req.contact_position = Vector3(0.0, 0.92, 0.95)
+			req.incoming_velocity = Vector3(0.0, -0.35, 4.6)
+			req.incoming_spin = TableSpec.spin_for_travel_direction(-180.0, 0.0, 1.0)
+			req.topspin_input = -1.0
+			req.stroke_distance = 0.12
+			req.stroke_speed = 0.92
+			req.in_sweet_spot = true
+			req.target_xz = Vector2(0.0, -0.52)
+		7:
+			preset_name = "7: Long Push (Deep Baseline)"
+			req.mode = TableSpec.ShotMode.PUSH
+			req.contact_position = Vector3(0.0, 0.92, 0.95)
+			req.incoming_velocity = Vector3(0.0, -0.30, 5.2)
+			req.incoming_spin = TableSpec.spin_for_travel_direction(-140.0, 0.0, 1.0)
+			req.topspin_input = -0.85
+			req.stroke_distance = 0.90
+			req.stroke_speed = 0.78
+			req.in_sweet_spot = true
+			req.target_xz = Vector2(0.0, -1.16)
+		8:
+			preset_name = "8: High-Ball Kill Smash (21+ m/s)"
+			req.mode = TableSpec.ShotMode.FLAT_HIT
+			req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.44, 0.95)
+			req.topspin_input = 0.0
+			req.sidespin_input = 0.0
+			req.stroke_speed = 0.95
+			req.in_sweet_spot = true
+			req.target_xz = Vector2(0.20, -1.05)
+		9:
+			preset_name = "9: Off-Balance Pop-Up Stumble"
+			req.mode = TableSpec.ShotMode.DRIVE
+			req.contact_position = Vector3(0.24, 0.94, 1.15)
+			req.topspin_input = 0.45
+			req.stroke_speed = 0.65
+			req.balance = 0.22
+			req.target_xz = Vector2(0.0, -0.90)
+
+	if game_config != null:
+		req.ball_speed_mult = game_config.ball_speed_mult_for_request(req, false)
+	return {
+		"name": preset_name,
+		"request": req,
+	}
+
+
 func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true, clear_inspector_locks: bool = true) -> void:
 	if clear_inspector_locks:
 		_inspect_action_locked = false
@@ -1424,89 +1542,14 @@ func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true, clear_ins
 	_bounce_marker.visible = false
 	_trail_points.clear()
 
-	var req: ShotRequest = ShotRequest.new()
-	req.striker = TableSpec.CourtSide.PLAYER
-	req.contact_position = Vector3(0.0, 0.98, 1.15)
-	req.target_xz = Vector2(0.0, -0.95)
-	req.balance = 1.0
-	req.timing_error = 0.0
-	req.rubber = _active_rubber()
-
-	match preset_id:
-		1:
-			_last_preset_name = "1: Topspin Power Drive (Orange)"
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.95
-			req.sidespin_input = 0.0
-			req.stroke_speed = 0.82
-			req.stroke_distance = 0.78
-			req.in_sweet_spot = true
-		2:
-			_last_preset_name = "2: Heavy Backspin Chop (Cyan)"
-			req.mode = TableSpec.ShotMode.CHOP
-			req.contact_position = Vector3(0.0, 0.92, 1.22)
-			req.topspin_input = -1.0
-			req.sidespin_input = 0.0
-			req.stroke_speed = 0.85
-			req.stroke_distance = 0.80
-			req.in_sweet_spot = true
-		3:
-			_last_preset_name = "3: Right Sidespin Hook + Bounce Kick (Lime)"
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.15
-			req.sidespin_input = 1.0
-			req.stroke_speed = 0.80
-			req.target_xz = Vector2(0.22, -0.95)
-		4:
-			_last_preset_name = "4: Left Sidespin Hook + Bounce Kick (Magenta)"
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.topspin_input = 0.15
-			req.sidespin_input = -1.0
-			req.stroke_speed = 0.80
-			req.target_xz = Vector2(-0.22, -0.95)
-		5:
-			_last_preset_name = "5: Slow High-Spin Loop vs Heavy Backspin"
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.incoming_velocity = Vector3(0.0, -0.4, 7.5)
-			req.incoming_spin = TableSpec.spin_for_travel_direction(-300.0, 0.0, 1.0)
-			req.topspin_input = 1.0
-			req.sidespin_input = 0.35
-			req.stroke_speed = 0.36
-			req.in_sweet_spot = true
-			req.target_xz = Vector2(0.18, -1.05)
-		6:
-			_last_preset_name = "6: Short Ghost Push (Heavy Check Near Net)"
-			req.mode = TableSpec.ShotMode.PUSH
-			req.contact_position = Vector3(0.0, 0.92, 0.95)
-			req.topspin_input = -1.0
-			req.stroke_distance = 0.12
-			req.stroke_speed = 0.92
-		7:
-			_last_preset_name = "7: Long Push (Deep Baseline)"
-			req.mode = TableSpec.ShotMode.PUSH
-			req.contact_position = Vector3(0.0, 0.92, 0.95)
-			req.topspin_input = -0.85
-			req.stroke_distance = 0.90
-			req.stroke_speed = 0.78
-		8:
-			_last_preset_name = "8: High-Ball Kill Smash (21+ m/s)"
-			req.mode = TableSpec.ShotMode.FLAT_HIT
-			req.contact_position = Vector3(0.0, TableSpec.TABLE_HEIGHT + 0.44, 0.95)
-			req.topspin_input = 0.0
-			req.sidespin_input = 0.0
-			req.stroke_speed = 0.95
-			req.in_sweet_spot = true
-			req.target_xz = Vector2(0.20, -1.05)
-		9:
-			_last_preset_name = "9: Off-Balance Pop-Up Stumble"
-			req.mode = TableSpec.ShotMode.DRIVE
-			req.contact_position = Vector3(0.24, 0.94, 1.15)
-			req.topspin_input = 0.45
-			req.stroke_speed = 0.65
-			req.balance = 0.22
-			req.target_xz = Vector2(0.0, -0.90)
-
-	req.ball_speed_mult = _game_config.ball_speed_mult_for_request(req, false)
+	var preset_data: Dictionary = build_showcase_preset_request(
+		preset_id,
+		_active_rubber(),
+		_game_config.auto_racket_angle,
+		_game_config
+	)
+	_last_preset_name = String(preset_data["name"])
+	var req: ShotRequest = preset_data["request"] as ShotRequest
 	_last_request = req
 	_last_result = ShotSolver.solve(req)
 	_active_shot_dir_z = -1.0
@@ -1538,6 +1581,15 @@ func _fire_preset(preset_id: int, save_previous_as_ghost: bool = true, clear_ins
 	_append_trail_point(_ball_state.position)
 	_rebuild_zero_spin_reference(req.contact_position, _last_result.launch_velocity)
 	_apply_aura_style()
+	if _court_effects != null and not _hardcore_enabled:
+		var aura_color: Color = SpinAura.color_for_spin(_ball_state.spin, _active_shot_dir_z)
+		_court_effects.spawn_contact_flash(
+			_last_result.contact_point,
+			_last_result.face_normal,
+			_last_result.racket_velocity,
+			aura_color,
+			_last_result.assist_used
+		)
 	_sync_ball_visuals(0.0)
 	_update_hud()
 
@@ -1709,6 +1761,37 @@ func _on_speed_slider_changed(val: float) -> void:
 		_set_game_speed_level(lvl)
 
 
+func _change_ball_pace(delta_level: int) -> void:
+	_set_ball_pace_level(_game_config.ball_pace_level + delta_level)
+
+
+func _set_ball_pace_level(level: int) -> void:
+	_game_config.set_ball_pace_level(level)
+	_save_game_config()
+	_sync_config_controls_ui()
+	_update_hud()
+
+
+func _on_ball_pace_slider_changed(val: float) -> void:
+	var lvl: int = int(roundf(val))
+	if lvl != _game_config.ball_pace_level:
+		_set_ball_pace_level(lvl)
+
+
+func _toggle_auto_racket_angle() -> void:
+	_set_auto_racket_angle(not _game_config.auto_racket_angle)
+
+
+func _set_auto_racket_angle(enabled: bool) -> void:
+	_game_config.set_auto_racket_angle(enabled)
+	_save_game_config()
+	_sync_config_controls_ui()
+	if _court_mode == CourtMode.SHOWCASE:
+		_fire_preset(_current_preset, true, false)
+	else:
+		_update_hud()
+
+
 func _change_move_speed(delta_level: int) -> void:
 	_set_move_speed_level(_game_config.move_speed_level + delta_level)
 
@@ -1790,6 +1873,13 @@ func _sync_config_controls_ui() -> void:
 		_speed_slider.set_value_no_signal(float(_game_config.speed_level))
 	if _speed_value_label != null:
 		_speed_value_label.text = "%d/10 (%.2fx)" % [_game_config.speed_level, _game_config.time_scale()]
+	if _ball_pace_slider != null and int(roundf(_ball_pace_slider.value)) != _game_config.ball_pace_level:
+		_ball_pace_slider.set_value_no_signal(float(_game_config.ball_pace_level))
+	if _ball_pace_value_label != null:
+		_ball_pace_value_label.text = "%d/10 (%.2fx)" % [_game_config.ball_pace_level, _game_config.ball_pace_scale()]
+	if _auto_angle_btn != null:
+		_auto_angle_btn.text = "ON (Auto Pitch)" if _game_config.auto_racket_angle else "OFF (Manual Fixed)"
+		_apply_pill_button_style(_auto_angle_btn, _game_config.auto_racket_angle)
 	if _move_speed_slider != null and int(roundf(_move_speed_slider.value)) != _game_config.move_speed_level:
 		_move_speed_slider.set_value_no_signal(float(_game_config.move_speed_level))
 	if _move_speed_value_label != null:
@@ -1815,13 +1905,14 @@ func _sync_config_controls_ui() -> void:
 		_hud_config_btn.text = "Config [Tab] ▲" if _config_panel.visible else "Config [Tab] ▼"
 	if _hud_config_summary != null:
 		var stance_name: String = TableSpec.Stance.keys()[_player_fw.stance]
-		_hud_config_summary.text = "Stance [Q/E/R]: %s | Swipe: %s (%.0f px/s) | Spd %d | Move %d | Top %d" % [
+		_hud_config_summary.text = "Stance [Q/E/R]: %s | Swipe: %s (%.0f px/s) | Spd %d | Pace %d | AutoAngle %s | Move %d" % [
 			stance_name,
 			_last_swipe_band,
 			_last_swipe_px_s,
 			_game_config.speed_level,
+			_game_config.ball_pace_level,
+			"ON" if _game_config.auto_racket_angle else "OFF",
 			_game_config.move_speed_level,
-			_game_config.topspin_speed_level,
 		]
 
 
@@ -1848,6 +1939,8 @@ func _load_game_config() -> void:
 	var cfg: ConfigFile = ConfigFile.new()
 	if cfg.load(_CONFIG_FILE_PATH) == OK:
 		_game_config.set_speed_level(int(cfg.get_value("gameplay", "speed_level", GameConfig.DEFAULT_SPEED_LEVEL)))
+		_game_config.set_ball_pace_level(int(cfg.get_value("gameplay", "ball_pace_level", GameConfig.DEFAULT_BALL_PACE_LEVEL)))
+		_game_config.set_auto_racket_angle(bool(cfg.get_value("gameplay", "auto_racket_angle", GameConfig.DEFAULT_AUTO_RACKET_ANGLE)))
 		_game_config.set_move_speed_level(int(cfg.get_value("gameplay", "move_speed_level", GameConfig.DEFAULT_MOVE_SPEED_LEVEL)))
 		_game_config.set_swipe_sensitivity_level(int(cfg.get_value("gameplay", "swipe_sensitivity_level", GameConfig.DEFAULT_SWIPE_SENSITIVITY_LEVEL)))
 		_game_config.set_timing_strictness_level(int(cfg.get_value("gameplay", "timing_strictness_level", GameConfig.DEFAULT_TIMING_STRICTNESS_LEVEL)))
@@ -1862,6 +1955,8 @@ func _load_game_config() -> void:
 func _save_game_config() -> void:
 	var cfg: ConfigFile = ConfigFile.new()
 	cfg.set_value("gameplay", "speed_level", _game_config.speed_level)
+	cfg.set_value("gameplay", "ball_pace_level", _game_config.ball_pace_level)
+	cfg.set_value("gameplay", "auto_racket_angle", _game_config.auto_racket_angle)
 	cfg.set_value("gameplay", "move_speed_level", _game_config.move_speed_level)
 	cfg.set_value("gameplay", "swipe_sensitivity_level", _game_config.swipe_sensitivity_level)
 	cfg.set_value("gameplay", "timing_strictness_level", _game_config.timing_strictness_level)
@@ -2339,6 +2434,36 @@ func _build_hud() -> void:
 	_speed_slider = speed_widgets["slider"] as HSlider
 	_speed_value_label = speed_widgets["value_label"] as Label
 
+	var pace_widgets: Dictionary = _build_config_slider_row(
+		left_col,
+		"Ball Pace:",
+		GameConfig.MIN_BALL_PACE_LEVEL,
+		GameConfig.MAX_BALL_PACE_LEVEL,
+		_game_config.ball_pace_level,
+		func() -> void: _change_ball_pace(-1),
+		func() -> void: _change_ball_pace(1),
+		_on_ball_pace_slider_changed
+	)
+	_ball_pace_slider = pace_widgets["slider"] as HSlider
+	_ball_pace_value_label = pace_widgets["value_label"] as Label
+
+	var auto_angle_row: HBoxContainer = HBoxContainer.new()
+	auto_angle_row.add_theme_constant_override("separation", 6)
+	left_col.add_child(auto_angle_row)
+
+	var auto_angle_lbl: Label = Label.new()
+	auto_angle_lbl.text = "Auto Racket Angle:"
+	auto_angle_lbl.custom_minimum_size = Vector2(126.0, 0.0)
+	auto_angle_lbl.add_theme_font_size_override("font_size", 12)
+	auto_angle_row.add_child(auto_angle_lbl)
+
+	_auto_angle_btn = Button.new()
+	_auto_angle_btn.focus_mode = Control.FOCUS_NONE
+	_auto_angle_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_auto_angle_btn.add_theme_font_size_override("font_size", 12)
+	_auto_angle_btn.pressed.connect(_toggle_auto_racket_angle)
+	auto_angle_row.add_child(_auto_angle_btn)
+
 	var move_widgets: Dictionary = _build_config_slider_row(
 		left_col,
 		"Move Speed:",
@@ -2489,7 +2614,7 @@ func _build_hud() -> void:
 		"QUICK CONTROLS [F1 to hide]",
 		"[M] Mode (Showcase / Practice / Human vs AI / AI vs AI)   [C] Camera   [U] Mute   [Tab] Config",
 		"[Q] Backhand Stance   [E] Forehand Stance   [R] Wide Dual-Side Push Stance",
-		"[- / =] Game Speed 1-10   [Tab] Move Speed & Shot Ball Speeds   [Space] Focus Slow-Mo",
+		"[- / =] Game Speed 1-10   [Tab] Ball Pace, Auto Racket Angle, Move Speed & Shot Speeds   [Space] Focus",
 		"[WASD] Fast Footwork (also free during Serve!)   [WASD + Shift] Dive   [Alt] Split-Step",
 		"Mouse Spin Chords (Hold=Aim Lock, Active Swipe or Release=Hit; No Auto-Hit!):",
 		"  [MB5] Topspin   [MB4] Backspin   [LMB] Left Side   [RMB] Right Side   [MMB] Flat",
@@ -2691,13 +2816,15 @@ func _update_hud() -> void:
 	var replay_banner: String = " | REPLAY 0.35x [K]" if _replay_active else ""
 	_hud_label.text = "\n".join([
 		"Mode [M]: %s | Rubber [P]: %s | Zero-Spin [L]: %s | Controls [F1]%s" % [mode_names[_court_mode], _active_rubber().display_name, "ON" if _show_zero_spin_ref else "off", replay_banner],
-		"Shot [1-9]: %s | Quality: %s | Launch: %.1f m/s (%.0f km/h) | Spin: %.0f rad/s (%.0f rps)" % [
+		"Shot [1-9]: %s | Quality: %s | Launch: %.1f m/s (%.0f km/h) | Spin: %.0f rad/s (%.0f rps) | Pitch %+.0fd %s" % [
 			_last_preset_name,
 			TableSpec.ShotQuality.keys()[_last_result.quality],
 			speed_ms,
 			speed_ms * 3.6,
 			spin_rads,
 			spin_rads / TAU,
+			_last_result.applied_face_pitch_deg,
+			"Auto" if _last_result.assist_used else "Man",
 		],
 		"Bounce Kick (fwd=%+.2f, side=%+.2f m/s) | Bounce: %s | Focus [Space]: %s | Cam [C]: %s" % [
 			_last_result.post_bounce_forward_kick,
