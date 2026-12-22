@@ -49,6 +49,39 @@ static func is_looping_action(action_name: StringName) -> bool:
 	return LOOPING_ACTIONS.has(action_name)
 
 
+static func contact_time_for_action(action_name: StringName) -> float:
+	match action_name:
+		&"fh_drive_topspin":
+			return 13.0 / 30.0
+		&"bh_drive_topspin":
+			return 12.0 / 30.0
+		&"fh_sidespin_right":
+			return 14.0 / 30.0
+		&"fh_sidespin_left":
+			return 14.0 / 30.0
+		&"fh_flat_hit":
+			return 11.0 / 30.0
+		&"fh_smash":
+			return 12.0 / 30.0
+		&"fh_chop_backspin":
+			return 16.0 / 30.0
+		&"bh_chop_backspin":
+			return 16.0 / 30.0
+		&"push_short":
+			return 12.0 / 30.0
+		&"push_long":
+			return 13.0 / 30.0
+		&"fh_push":
+			return 13.0 / 30.0
+		&"bh_push":
+			return 13.0 / 30.0
+		&"serve_toss_stroke":
+			return 20.0 / 30.0
+		&"off_balance_stumble":
+			return 12.0 / 30.0
+	return 0.0
+
+
 static func solve_tilt_degrees(
 	mode: TableSpec.ShotMode,
 	topspin_input: float,

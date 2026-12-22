@@ -93,6 +93,10 @@ func play_action(
 		and not RacketTiltSolver.is_looping_action(action_name)
 	)
 	_current_action = action_name
+	if action_name == &"idle_ready" and _tilt_modifier != null:
+		_tilt_modifier.clear_contact_pose()
+	if _tilt_modifier != null:
+		_tilt_modifier.invalidate_cached_racket_pose()
 	_animation_player.play(action_name, maxf(blend_time, 0.0))
 	if should_restart:
 		_animation_player.seek(0.0, true)
@@ -131,6 +135,17 @@ func play_shot(req: ShotRequest, res: ShotResult, is_backhand: bool = false) -> 
 		if (_animation_player != null and _animation_player.has_animation(action_name))
 		else null
 	)
+	if _animation_player != null and anim != null:
+		var contact_t: float = RacketTiltSolver.contact_time_for_action(action_name)
+		if contact_t > 0.0:
+			var seek_t: float = clampf(maxf(0.0, contact_t - 0.025), 0.0, maxf(0.0, anim.length - 0.01))
+			_animation_player.seek(seek_t, true)
+	if _tilt_modifier != null:
+		if res != null and res.face_normal.length_squared() > 0.5:
+			_tilt_modifier.trigger_contact_pose(res.contact_point, res.face_normal, is_backhand)
+			_tilt_modifier.apply_contact_pose_immediate()
+		else:
+			_tilt_modifier.clear_contact_pose()
 	_stroke_lock_timer = minf(anim.length * 0.72, 0.62) if anim != null else 0.45
 	return action_name
 
@@ -160,6 +175,7 @@ func play_whiff_swing(
 		false
 	)
 	if _tilt_modifier != null:
+		_tilt_modifier.clear_contact_pose()
 		_tilt_modifier.blend_mode = RacketTiltModifier.BlendMode.ADDITIVE
 		_tilt_modifier.override_weight = 1.0
 		_tilt_modifier.target_tilt_degrees = delta_deg
@@ -214,6 +230,7 @@ func set_spin_tilt(
 		else RacketTiltSolver.solve_tilt_degrees(mode, topspin_input, sidespin_input, is_backhand, is_smash)
 	)
 	if _tilt_modifier != null:
+		_tilt_modifier.clear_contact_pose()
 		if immediate:
 			_tilt_modifier.apply_tilt_immediate(tilt_deg, 1.0, blend_mode)
 		else:
@@ -221,6 +238,37 @@ func set_spin_tilt(
 			_tilt_modifier.override_weight = 1.0
 			_tilt_modifier.target_tilt_degrees = tilt_deg
 	return tilt_deg
+
+
+func get_racket_blade_world_position() -> Vector3:
+	_ensure_initialized()
+	if _tilt_modifier != null:
+		return _tilt_modifier.get_racket_world_transform() * RacketTiltModifier.RACKET_BLADE_CENTER_LOCAL
+	if _skeleton == null:
+		return RacketTiltModifier.get_node_world_transform(self).origin
+	var tilt_idx: int = _skeleton.find_bone("RacketTilt")
+	if tilt_idx < 0:
+		return RacketTiltModifier.get_node_world_transform(_skeleton).origin
+	var world_xf: Transform3D = RacketTiltModifier.get_node_world_transform(_skeleton) * RacketTiltModifier.compute_bone_global_pose(_skeleton, tilt_idx)
+	return world_xf * RacketTiltModifier.RACKET_BLADE_CENTER_LOCAL
+
+
+func get_racket_face_world_normal(is_backhand: bool = false) -> Vector3:
+	_ensure_initialized()
+	var local_normal: Vector3 = (
+		RacketTiltModifier.RACKET_BACKHAND_LOCAL_NORMAL
+		if is_backhand
+		else RacketTiltModifier.RACKET_FOREHAND_LOCAL_NORMAL
+	)
+	if _tilt_modifier != null:
+		return (_tilt_modifier.get_racket_world_transform().basis * local_normal).normalized()
+	if _skeleton == null:
+		return Vector3(0.0, 0.0, -1.0)
+	var tilt_idx: int = _skeleton.find_bone("RacketTilt")
+	if tilt_idx < 0:
+		return Vector3(0.0, 0.0, -1.0)
+	var world_xf: Transform3D = RacketTiltModifier.get_node_world_transform(_skeleton) * RacketTiltModifier.compute_bone_global_pose(_skeleton, tilt_idx)
+	return (world_xf.basis * local_normal).normalized()
 
 
 func get_tilt_blend_mode() -> RacketTiltModifier.BlendMode:
@@ -232,8 +280,11 @@ func get_tilt_blend_mode() -> RacketTiltModifier.BlendMode:
 
 func set_speed_scale(playback_scale: float) -> void:
 	_ensure_initialized()
+	var clamped_scale: float = maxf(playback_scale, 0.0)
 	if _animation_player != null:
-		_animation_player.speed_scale = maxf(playback_scale, 0.0)
+		_animation_player.speed_scale = clamped_scale
+	if _tilt_modifier != null:
+		_tilt_modifier.set_time_scale(clamped_scale)
 
 
 func set_body_tint(tint: Color) -> void:
@@ -302,6 +353,8 @@ func _on_animation_finished(anim_name: StringName) -> void:
 		return
 	if not RacketTiltSolver.is_looping_action(anim_name):
 		_current_action = &"idle_ready"
-		if _tilt_modifier != null and _tilt_modifier.blend_mode == RacketTiltModifier.BlendMode.ADDITIVE:
-			_tilt_modifier.target_tilt_degrees = Vector3.ZERO
+		if _tilt_modifier != null:
+			_tilt_modifier.clear_contact_pose()
+			if _tilt_modifier.blend_mode == RacketTiltModifier.BlendMode.ADDITIVE:
+				_tilt_modifier.target_tilt_degrees = Vector3.ZERO
 		_animation_player.play(&"idle_ready", _RETURN_TO_IDLE_BLEND)

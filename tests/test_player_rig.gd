@@ -15,6 +15,7 @@ func run_all() -> void:
 	_run_case("racket_tilt_solver_additive_delta", _test_racket_tilt_solver_additive_delta)
 	_run_case("rigged_glb_skeleton_racket_and_25_actions", _test_rigged_glb_skeleton_racket_and_25_actions)
 	_run_case("player_rig_controller_applies_spin_tilt", _test_player_rig_controller_applies_spin_tilt)
+	_run_case("player_rig_controller_reaches_contact_height_and_aligns_face_normal", _test_player_rig_controller_reaches_contact_height_and_aligns_face_normal)
 	_run_case("racket_tilt_modifier_additive_preserves_base_pose", _test_racket_tilt_modifier_additive_preserves_base_pose)
 	_run_case("player_rig_controller_syncs_footwork_and_urgent_actions", _test_player_rig_controller_syncs_footwork)
 	_run_case("strike_zone_visual_syncs_rings_and_balance_bar", _test_strike_zone_visual_syncs)
@@ -110,6 +111,11 @@ func _test_racket_tilt_solver_action_mapping() -> bool:
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.PUSH, -0.85, 0.0, 0.90, true, false) == &"bh_push", "Backhand push maps to bh_push")
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, 0.60, false, false) == &"fh_flat_hit", "Flat hit maps to fh_flat_hit")
 	_assert_true(RacketTiltSolver.action_for_shot(TableSpec.ShotMode.FLAT_HIT, 0.0, 0.0, 0.60, false, true) == &"fh_smash", "High smash maps to fh_smash")
+	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"fh_drive_topspin"), 13.0 / 30.0), "fh_drive_topspin contact time must be 13/30")
+	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"bh_drive_topspin"), 12.0 / 30.0), "bh_drive_topspin contact time must be 12/30")
+	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"fh_chop_backspin"), 16.0 / 30.0), "fh_chop_backspin contact time must be 16/30")
+	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"serve_toss_stroke"), 20.0 / 30.0), "serve_toss_stroke contact time must be 20/30")
+	_assert_true(is_equal_approx(RacketTiltSolver.contact_time_for_action(&"idle_ready"), 0.0), "idle_ready contact time must be 0.0")
 	return true
 
 
@@ -250,6 +256,109 @@ func _test_player_rig_controller_applies_spin_tilt() -> bool:
 	_assert_true(racket_mesh.material_override == null, "JoolaRacket must remain opaque without silhouette override")
 	controller.set_body_silhouette_alpha(1.0)
 	_assert_true(body_mesh.material_override == null, "Body silhouette alpha 1.0 must restore opaque PlayerBody material")
+
+	controller.free()
+	return true
+
+
+func _test_player_rig_controller_reaches_contact_height_and_aligns_face_normal() -> bool:
+	var controller: PlayerRigController = PlayerRigController.new()
+	controller.position = Vector3(0.18, 0.0, 1.84)
+	controller.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+	var skeleton: Skeleton3D = controller.get_skeleton()
+	var anim_player: AnimationPlayer = controller.get_animation_player()
+	var modifier: RacketTiltModifier = controller.get_tilt_modifier()
+
+	var uat_idx: int = skeleton.find_bone("UpperArmTwist.R")
+	var fat_idx: int = skeleton.find_bone("ForearmTwist.R")
+
+	var req_low: ShotRequest = ShotRequest.new()
+	req_low.striker = TableSpec.CourtSide.PLAYER
+	req_low.mode = TableSpec.ShotMode.CHOP
+	req_low.topspin_input = -0.90
+	req_low.stroke_speed = 0.72
+	req_low.contact_position = Vector3(0.34, TableSpec.TABLE_HEIGHT + 0.04, 1.32)
+	req_low.incoming_velocity = Vector3(0.0, -1.2, 8.0)
+	req_low.incoming_spin = TableSpec.spin_for_travel_direction(220.0, 0.0, 1.0)
+	var res_low: ShotResult = ShotSolver.solve(req_low)
+
+	anim_player.play(&"fh_chop_backspin", 0.0)
+	anim_player.seek(maxf(0.0, RacketTiltSolver.contact_time_for_action(&"fh_chop_backspin") - 0.025), true)
+	var uat_before: Quaternion = skeleton.get_bone_pose_rotation(uat_idx)
+	var fat_before: Quaternion = skeleton.get_bone_pose_rotation(fat_idx)
+
+	var low_act: StringName = controller.play_shot(req_low, res_low, false)
+	_assert_true(low_act == &"fh_chop_backspin", "Low chop must play fh_chop_backspin")
+	var expected_low_seek: float = maxf(0.0, RacketTiltSolver.contact_time_for_action(low_act) - 0.025)
+	_assert_true(absf(anim_player.current_animation_position - expected_low_seek) < 0.02,
+		"play_shot must seek near contact frame (got %.3f, expected %.3f)" % [anim_player.current_animation_position, expected_low_seek])
+	_assert_true(absf(skeleton.get_bone_pose_rotation(uat_idx).dot(uat_before)) > 0.9999,
+		"UpperArmTwist.R local twist must be preserved by contact arm reach")
+	_assert_true(absf(skeleton.get_bone_pose_rotation(fat_idx).dot(fat_before)) > 0.9999,
+		"ForearmTwist.R local twist must be preserved by contact arm reach")
+
+	var low_blade: Vector3 = controller.get_racket_blade_world_position()
+	var low_normal: Vector3 = controller.get_racket_face_world_normal(false)
+	var low_dot: float = low_normal.dot(res_low.face_normal)
+	_assert_true(low_dot > 0.90, "Forehand low chop face normal must align with ShotResult.face_normal (dot=%.3f)" % low_dot)
+
+	var req_high: ShotRequest = ShotRequest.new()
+	req_high.striker = TableSpec.CourtSide.PLAYER
+	req_high.mode = TableSpec.ShotMode.FLAT_HIT
+	req_high.stroke_speed = 0.95
+	req_high.contact_position = Vector3(0.34, TableSpec.TABLE_HEIGHT + 0.48, 1.32)
+	req_high.incoming_velocity = Vector3(0.0, 0.2, 6.0)
+	var res_high: ShotResult = ShotSolver.solve(req_high)
+
+	var high_act: StringName = controller.play_shot(req_high, res_high, false)
+	_assert_true(high_act == &"fh_smash", "High flat hit must play fh_smash")
+	var high_blade: Vector3 = controller.get_racket_blade_world_position()
+	var high_normal: Vector3 = controller.get_racket_face_world_normal(false)
+	var high_dot: float = high_normal.dot(res_high.face_normal)
+	_assert_true(high_blade.y > low_blade.y + 0.15,
+		"High smash blade height (%.3f) must clearly exceed low falling contact height (%.3f + 0.15)" % [high_blade.y, low_blade.y])
+	_assert_true(high_dot > 0.90, "Forehand smash face normal must align with ShotResult.face_normal (dot=%.3f)" % high_dot)
+
+	modifier._process_modification()
+	var high_dot_second: float = controller.get_racket_face_world_normal(false).dot(res_high.face_normal)
+	_assert_true(high_dot_second > 0.90, "Repeated _process_modification at full contact weight must stay aligned (dot=%.3f)" % high_dot_second)
+
+	var req_bh: ShotRequest = ShotRequest.new()
+	req_bh.striker = TableSpec.CourtSide.PLAYER
+	req_bh.mode = TableSpec.ShotMode.DRIVE
+	req_bh.topspin_input = 0.85
+	req_bh.stroke_speed = 0.72
+	req_bh.contact_position = Vector3(0.05, TableSpec.TABLE_HEIGHT + 0.22, 1.34)
+	req_bh.incoming_velocity = Vector3(0.0, -0.3, 6.5)
+	var res_bh: ShotResult = ShotSolver.solve(req_bh)
+
+	var bh_act: StringName = controller.play_shot(req_bh, res_bh, true)
+	_assert_true(bh_act == &"bh_drive_topspin", "Backhand drive must play bh_drive_topspin")
+	var bh_normal: Vector3 = controller.get_racket_face_world_normal(true)
+	var bh_dot: float = bh_normal.dot(res_bh.face_normal)
+	_assert_true(bh_dot > 0.90, "Backhand striking face normal must align with ShotResult.face_normal (dot=%.3f)" % bh_dot)
+
+	_assert_true(is_equal_approx(modifier.get_contact_pose_weight(), 1.0), "Contact pose weight must start at 1.0")
+	modifier._process(0.04)
+	_assert_true(is_equal_approx(modifier.get_contact_pose_weight(), 1.0), "Contact pose must hold at 1.0 during hold_sec")
+	modifier._process(0.15)
+	var mid_weight: float = modifier.get_contact_pose_weight()
+	_assert_true(mid_weight > 0.05 and mid_weight < 0.95, "Contact pose must fade smoothly mid-decay, got %.3f" % mid_weight)
+	modifier._process(0.25)
+	_assert_true(is_equal_approx(modifier.get_contact_pose_weight(), 0.0), "Contact pose must relax to 0.0 after hold + fade")
+
+	controller.play_shot(req_high, res_high, false)
+	_assert_true(modifier.get_contact_pose_weight() > 0.99, "Second play_shot must reactivate contact pose")
+	controller.play_whiff_swing(TableSpec.ShotMode.DRIVE, 0.5, 0.0, 0.5, false)
+	_assert_true(is_equal_approx(modifier.get_contact_pose_weight(), 0.0), "play_whiff_swing must clear contact pose")
+
+	controller.play_shot(req_high, res_high, false)
+	controller.set_spin_tilt(TableSpec.ShotMode.DRIVE, 0.8, 0.0, false, false, false)
+	_assert_true(is_equal_approx(modifier.get_contact_pose_weight(), 0.0), "set_spin_tilt must clear contact pose")
+
+	controller.play_shot(req_high, res_high, false)
+	controller.play_action(&"idle_ready", 0.0, false)
+	_assert_true(is_equal_approx(modifier.get_contact_pose_weight(), 0.0), "Switching to idle_ready must clear contact pose")
 
 	controller.free()
 	return true
