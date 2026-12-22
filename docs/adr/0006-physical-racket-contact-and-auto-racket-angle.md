@@ -15,7 +15,7 @@ We supersede the target-seeking half of ADR-0001. A stroke no longer picks a can
 
 ## Auto Racket Angle (config toggle, default ON)
 
-- **ON:** solve only face pitch, a 1D search per shot, so the ball clears the net and lands at the aim depth. Swing speed and timing still apply, so an overswing that cannot land at any pitch still goes long, and timing error still adds face error.
+- **ON:** search face pitch to clear the net and land at the aim depth. For chops and pushes, estimate forward pace from contact height, distance to the net and target depth using an 8 cm clearance goal. Adjust the racket velocity along the face normal to cushion incoming pace. The contact impulse and aerodynamic flight determine the actual clearance and landing. Timing errors still change the face angle.
 - **OFF:** face pitch is the stroke's nominal angle plus the spin chord offset. Contact height and timing alone decide whether the ball clears the net.
 - Face yaw always follows the mouse aim in both modes.
 - The AI always plays with the assist ON. Difficulty adds face-angle and timing noise.
@@ -50,7 +50,7 @@ Real swing speeds and spin rates are used. A new persisted `Ball Pace 1-10` slid
 
 ### Table, net, and floor bounce
 
-- Table normal restitution `e = 0.87` dropping `0.006` per `m/s` impact speed, friction `mu = 0.36`, tangential restitution `e_t = 0.14` (ITTF bounce specification and Cross 2014).
+- Table restitution starts at `clamp(0.99 - 0.019 * normal_speed, 0.72, 0.91)`. Friction depends on signed contact speed. Tangential restitution is 0.14. See [spin and contact](../research/spin-and-contact.md) for the rally adjustments, high-speed lift correction and comparison data.
 - Floor restitution `0.65`, friction `0.25`; net cord restitution `0.45`, net mesh damping `0.15`.
 
 ### Racket contact and rubbers
@@ -66,12 +66,13 @@ Real swing speeds and spin rates are used. A new persisted `Ball Pace 1-10` slid
 ### Stroke kinematics
 
 - Racket head speed ranges mapped from `stroke_speed` (Iino and Kojima 2009, *J. Sports Sci.*; Bankosz and Winiarski 2018):
-  - `PUSH`: `2.0 - 4.4 m/s` (scaled `0.76x - 1.16x` by `stroke_distance` for short vs long push), swing direction `-38 deg` forward-downward, nominal face pitch `+24 deg` (`+34 deg` at full backspin).
-  - `CHOP`: `5.0 - 10.0 m/s`, swing direction `-60 deg` steep downward slice to cushion incoming pace and add backspin, nominal face pitch `+14 deg` (`+22 deg` at full backspin).
+- `PUSH` uses a 2.0 to 4.4 m/s brush range. Vertical mouse aim selects first bounce depth between 0.36 and 1.18 m past the net. Nominal pitch opens from +21 to +31 degrees with backspin.
+- `CHOP` uses a 5.0 to 10.0 m/s brush range. The racket follows 80% of incoming velocity along the downward blade tangent before adding the cut. Nominal pitch opens from 0 to +8 degrees with backspin.
   - `DRIVE` (loop): `10.0 - 22.0 m/s`, swing direction `+46 deg` forward-upward brush, nominal face pitch `-11.5 deg` (`-23 deg` at full topspin).
-  - `FLAT_HIT`: `4.5 - 10.5 m/s` (mid-height block/flat counter bounded by gravity without heavy topspin), swing direction `+18 deg`, nominal face pitch `-4 deg`.
+  - `FLAT_HIT` uses a cubic stroke speed response over 0.8 to 10.5 m/s, a +18 degree swing and a nominal -4 degree face. A short block borrows incoming pace.
   - `SMASH` (`FLAT_HIT` above `TABLE_HEIGHT + 0.35 m`): `14.0 - 24.0 m/s` (up to `~29 m/s` on overswing), swing direction `-12 deg` forward-downward, nominal face pitch `-13 deg`.
 - Sweet spot adds `+0.045` to effective normal restitution `e`, `+0.05` to `e_t`, and `1.45x` to timing windows.
+- Auto pitch progressively underestimates strong incoming vertical spin between 70 and 240 rad/s. At maximum, flat blocks leave 28% uncompensated, pushes against topspin leave 15%, and drives leave up to 20% depending on brush. The final impact uses the full incoming spin. These are gameplay tuning values.
 - `ball_speed_mult` scales racket head speed directly; overswing (`stroke_speed > 1.0`) scales above `max_swing_speed`.
 - Auto Racket Angle searches face pitch only via 37-sample coarse scan and 10-iteration golden-section refinement using `BallPhysics.simulate_until_first_bounce`, prioritizing opponent-table landings that clear the net by `profile.min_net_clearance`.
 

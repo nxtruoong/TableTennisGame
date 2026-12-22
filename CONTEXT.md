@@ -19,19 +19,25 @@ The optimal pocket inside the active Stance's Strike Zone; meeting the ball here
 _Avoid_: Sweat zone, perfect zone, hot spot
 
 **Aim Lock**:
-The commitment phase in which a player's facing direction and Strike Zone freeze so they can execute a Stroke.
+Holding spin buttons prepares a Stroke while the mouse continues to control placement.
 _Avoid_: Charge lock, aim freeze
 
 **Stroke**:
-A player's racket swing through the Strike Zone, whose direction (upward attack vs. downward Chop), speed, and travel distance govern contact heaviness, placement depth, and spin intensity.
+A racket action triggered by releasing a held spin button. After the ball bounces, a release can strike it inside the Strike Zone. Release the remaining buttons before preparing the next Stroke.
 _Avoid_: Swing, flick, hit
 
+**Contact Point**:
+The spot on the ball's surface that meets the racket face during a Stroke.
+
+**Contact Timing**:
+The moment of a Stroke relative to the incoming bounce and the player's ideal position for striking.
+
 **Chop**:
-A downward defensive Stroke that slices under the ball to generate heavy backspin or compound slice.
+A defensive Stroke triggered by releasing MB4 in Forehand or Backhand Stance. Longer holds build more backspin. Adding LMB or RMB mixes in sidespin.
 _Avoid_: Cut, slice-down, lob
 
 **Push**:
-A short-game touch Stroke whose length (Short Push or Long Push) determines landing depth and whose speed determines spin heaviness.
+A touch Stroke in Push Stance. Mouse aim sets depth, and holding MB4 longer increases backspin.
 _Avoid_: Drop shot, soft shot, chop
 
 **Flat Hit**:

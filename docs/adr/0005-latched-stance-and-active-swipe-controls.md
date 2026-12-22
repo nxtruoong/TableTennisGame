@@ -2,6 +2,8 @@
 status: accepted
 ---
 
+> Swipe timing superseded by [held spin controls](../controls-and-features.md).
+
 # Use latched Q/E/R stances, 5-button mouse spin chords, and active swipe timing
 
 We supersede ADR-0002's stateless chord mapping and update ADR-0004's input defaults to a latched Stance model with active velocity-driven mouse swipes. Pressing `Q` (Backhand Stance), `E` (Forehand Stance, default), or `R` (Push Stance) latches the player's readiness posture until changed, reshaping the Strike Zone and Sweet Spot per Stance. Holding any mouse spin button (`MB5` Topspin, `MB4` Backspin, `LMB` Left Sidespin, `RMB` Right Sidespin, `MMB` Flat, or chords) locks aim without auto-hitting, and contact triggers only on an active live swipe or button release using pure windowed `px/sec` velocity.

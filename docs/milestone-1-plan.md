@@ -2,7 +2,7 @@
 
 **Goal:** Deliver a responsive, 60+ FPS playable Godot 4.8 prototype on the MSI Modern 15 B7M (Ryzen 7 7730U / Vega 8 iGPU) that nails a *Rockstar*-inspired rally loop with PC keyboard and mouse stroke controls. Story mode and rival campaigns are deferred until core rally gameplay feels great.
 
-**Current status (2026-12-22, head `6ae4022`):** Milestone 1 core loop, 44-bone shakehand character rig (25 actions including MediaPipe mocap `fh_drive_topspin`, `fh_push`, and `bh_push`), latched `Q`/`E`/`R` stances, 5-button mouse spin chords, active swipe timing, two-column `[Tab]` Config drawer (10 persisted dials), four playable modes (`Showcase`, `Practice`, `Human vs AI`, `AI vs AI`), opponent shot and spin pop-ups, 2.0-second post-point transitions, procedural SFX, and 56 automated headless tests (`56 passed, 0 failed`) are all implemented and verified.
+**Current status (2026-12-23):** Milestone 1 core loop, 44-bone shakehand character rig (25 actions including MediaPipe mocap `fh_drive_topspin`, `fh_push`, and `bh_push`), physical racket-ball contact impulse, spin-parameter aerodynamics, latched `Q`/`E`/`R` stances, 5-button mouse spin chords (hold to charge, release to swing), 13 persisted settings (`user://game_config.cfg`), `Play.cmd` launcher, four playable modes (`Showcase`, `Practice`, `Human vs AI`, `AI vs AI`), opponent shot and spin pop-ups, 2.0-second post-point transitions, procedural SFX, and 77 automated headless tests (`77 passed, 0 failed`) plus `tests/held_contact.gd` are all implemented and verified.
 
 ## Reference docs
 - Glossary: [CONTEXT.md](../CONTEXT.md)
@@ -12,7 +12,7 @@
   - [ADR-0002: Two-Phase KB+M Stroke & Footwork Controls (Superseded by ADR-0005)](./adr/0002-two-phase-kbm-stroke-controls.md)
   - [ADR-0003: Godot 4 (GDScript) & Blender Stack](./adr/0003-godot4-gdscript-and-blender-stack.md)
   - [ADR-0004: Milestone 1 Simulation & Input Defaults](./adr/0004-milestone-1-simulation-and-input-defaults.md)
-  - [ADR-0005: Latched Q/E/R Stances, 5-Button Mouse Spin Chords, and Active Swipe Timing](./adr/0005-latched-stance-and-active-swipe-controls.md)
+  - [Historical ADR-0005 on stances and input](./adr/0005-latched-stance-and-active-swipe-controls.md)
 - Research: [Initial Research](./research/initial-research.md)
 
 ## Implemented deliverables
@@ -30,9 +30,9 @@
 
 3. **Latched `Q`/`E`/`R` stances, 5-button mouse strokes, and fast normal + Dive footwork**
    - `Q` (Backhand), `E` (Forehand, default), and `R` (wider dual-side Push) latch until changed, each projecting its exact reachable faded white **Strike Zone** and faded green **Sweet Spot** ellipse at hitting height (`assets/shaders/strike_zone_fade.gdshader`).
-   - Holding `MB5` (Topspin), `MB4` (Backspin), `LMB` (Left Sidespin), `RMB` (Right Sidespin), `MMB` (Flat), or multi-button chords enters **Aim Lock** without auto-hitting; contact fires on active live swipe (rolling 85 ms microsecond `px/sec` velocity with windup turnaround protection) or button release, whiffs outside the active zone, and strips forbidden vertical spin axes.
+   - Hold a mouse button through contact after the bounce. Select topspin (`MB5`), backspin (`MB4`), sidespin (`LMB` or `RMB`) or flat (`MMB`). Spin builds for up to 0.40 seconds with good balance. Release all buttons to cancel or rearm. `MB4` chops in either wing stance and pushes in `R`. Mouse aim sets depth.
    - Sidestep removed. Footwork uses fast normal `WASD` movement (scaled by persisted `Move Speed 1-10`, also free before and during serving), `WASD + Shift` **Dive** (`1.48x` reach with Balance/Stamina cost), and `Alt` **Split-Step**.
-   - `Space` toggles `0.45x` **Focus Mode**; `Backspace` resets matches or feeds; `[Tab]` toggles a two-column Gameplay Config Drawer with 10 persisted sliders (`user://game_config.cfg`) and live mouse-button and swipe speed assessment.
+   - `Space` toggles Focus Mode. `Backspace` resets matches or feeds. `Tab` opens 11 persistent settings (`user://game_config.cfg`) and live button indicators.
 
 4. **Visual, audio, and match readability**
    - Color-coded **Spin Aura**, spin-kick bounce ripples, ball drop shadow, net vibration, foot scuffs, and 11-voice procedural PCM SFX (`[U]` mute).
